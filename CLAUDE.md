@@ -1,0 +1,140 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+`pfonts` is a small C static library (`libpfonts.a`) that renders Unicode text with
+OpenGL from a TrueType font, using glyphs rasterized at runtime by `stb_truetype` and
+cached in a texture atlas. There is no executable here — the library is consumed by a
+host app that owns the GL context and window (`/root/pterminal` is the one consumer).
+
+## Build
+
+```sh
+./configure          # downloads stb_truetype.h if missing (needs network + wget)
+make                 # -> libpfonts.a
+make clean
+sudo make install    # libpfonts.a -> /usr/local/lib, headers -> /usr/local/include/pfonts
+```
+
+There is no test framework. Verification is visual plus offscreen: an EGL pbuffer context
+(no compositor needed) renders text and the pixels are checked directly — that is how the
+glyph orientation, block tiling and atlas growth were validated. Reach for that before
+squinting at screenshots.
+
+Build notes worth knowing before editing the Makefile or adding files:
+- `SRC = $(wildcard *.c)` — any new `.c` at the repo root is compiled and archived
+  automatically. This is also why the vendored `cJSON.c` ends up in the archive even
+  though nothing in pfonts calls it.
+- `stb_truetype.h` and `cJSON.[ch]` are vendored and **gitignored** — never commit them,
+  and don't hand-edit them (they get re-downloaded / replaced).
+- The archive is not linked against libGL; the consuming app links `-lGL` itself.
+- Consumers' Makefiles generally do not depend on `libpfonts.a`, so after changing this
+  library force a relink over there rather than trusting an incremental `make`.
+
+## Architecture
+
+Two-phase initialization, and the split is load-bearing:
+
+- **`pfonts_load_font(path, pixel_height)`** — CPU only, no GL context required. Reads
+  the TTF, calls `stbtt_InitFont`, computes the metrics. A host can therefore ask for the
+  cell size *before* it has a window to put the text in.
+- **`pfonts_init()`** — needs a current GL context. Compiles the shader, creates the
+  atlas texture, preloads ASCII.
+
+Layer split (roughly one concern per file):
+
+- **truetype.c** — font loading, metrics, and the glyph cache. Also owns `pfonts_init()`.
+- **opengl.c** — all GL calls: ortho projection, texture upload, quad emission, batching,
+  and the procedurally drawn block elements.
+- **shader.c** — the single GLSL **#version 120** program (`pfonts_shader`).
+- **pfonts.h** — the public surface. Defines `GL_GLEXT_PROTOTYPES` before `<GL/gl.h>`,
+  so GL entry points resolve without a loader like GLEW/glad; keep that ordering.
+
+### The glyph cache
+
+`PFontsAtlas` (truetype.h) is an open-addressing hash table keyed by **Unicode
+codepoint** over a shelf-packed bitmap. Glyphs are rasterized on first use, so any
+codepoint the font covers works without being declared up front.
+
+`pfonts_atlas_get_glyph()` returns a pointer **valid only until the next call** — adding
+a glyph can rehash the table or repack the whole atlas. Copy it before asking for
+another. When the packer runs out of room the atlas doubles (alternating width and
+height, capped at 4096) and *every* cached glyph is re-rasterized into it, which
+invalidates all UVs; that is why callers must re-query each frame rather than caching
+glyph structs.
+
+Codepoints the font lacks fall back to U+FFFD when the font has it, otherwise to
+`.notdef` (glyph index 0). Whitespace has no outline, so it is cached with a valid
+advance and an empty bitmap rather than being re-rasterized every frame.
+
+### SDF vs coverage vs procedural
+
+Three rasterization paths, and picking the wrong one is the usual source of ugly output:
+
+1. **SDF** (default) — `stbtt_GetGlyphSDF` with `onedge = 128`, which is why the shader
+   thresholds at 0.5. Change one and you must change the other.
+2. **Coverage** (`pfonts_codepoint_uses_sdf()` returns 0: box drawing U+2500–U+25FF,
+   braille, powerline) — plain `stbtt_MakeGlyphBitmap`. A distance field cannot represent
+   shapes finer than a texel or lines that must join across cell edges. The *same* shader
+   reads both: a coverage edge rising over one texel makes `fwidth()` about 1.0, so the
+   smoothstep around 0.5 passes coverage through nearly unchanged.
+3. **Procedural** (block elements U+2580–U+259F, in opengl.c) — drawn as rectangles
+   snapped to the cell. These are defined as exact fractions of the cell, and no font's
+   outlines land on the cell boundary exactly: FiraCode's full block inks ~8.84px in a 9px
+   cell, so tiled blocks showed a seam at every join. The rectangles sample a small opaque
+   patch reserved in the atlas (`white_u`/`white_v`), so they share the glyph batch and
+   shader instead of breaking the quad stream. The shades ░▒▓ are drawn as flat 25/50/75%
+   alpha, which reads better than the font's dither at terminal sizes.
+
+### Rendering model
+
+Deliberately fixed-function / immediate mode (`glBegin`/`glEnd`, `glOrtho`,
+`gl_TexCoord`), not VAO/VBO. Match that style when adding draw calls.
+
+`pfonts_begin_text()` / `pfonts_end_text()` wrap one `glBegin(GL_QUADS)` for many glyphs.
+Inside a batch, caching a new glyph dirties the atlas, and `glTexSubImage2D` is illegal
+between `glBegin`/`glEnd` — `pfonts_draw_glyph` handles this by closing the quad stream,
+uploading, and reopening it. Keep that if you touch the batch path.
+
+Per-glyph colour rides on `gl_Color` (set with `glColor4f`, forwarded by the vertex
+shader via `gl_FrontColor`), which is what lets one batch hold differently coloured
+glyphs.
+
+`pfonts_set_ortho_projection(w, h)` sets up a **top-left origin, Y-down** 2D projection.
+This matters: stb_truetype's offsets are already Y-down, so they are added to the pen
+position as they come, and the atlas bitmap's row 0 is its top row, so `v` grows
+downwards like `y` — no flip anywhere. Any change to the projection breaks all glyph
+placement.
+
+Atlas textures are uploaded as single-channel `GL_LUMINANCE` with
+`glPixelStorei(GL_UNPACK_ALIGNMENT, 1)` — required, since glyph widths are rarely
+multiples of 4.
+
+### Metrics
+
+`pfonts_ceil_pixels()` exists because stb's scaling routinely lands a hair above a whole
+pixel (10.000001 for a 10px advance), and a plain `ceilf()` then adds a full pixel to
+every cell — a 10% wider grid from float noise. Use it for anything that rounds a scaled
+font metric up to pixels.
+
+A legacy fixed 16×16 grid bitmap font path (`pfonts_draw_char` + `pfonts_load_image_data`)
+still exists for callers that supply their own font image. It shares no state with the
+TTF path.
+
+## Conventions
+
+- Every public symbol is prefixed `pfonts_` (the one exception is `pfont_texture_id`).
+- Types are `PFonts*`-prefixed structs typedef'd to their own name (`PFontsAtlas`,
+  `PColor`), except `PColor`/`PUV`.
+- State is file-scope globals (`pfonts_loaded_font`, `pfonts_atlas`, `pfonts_shader`),
+  exposed to other translation units via `extern` in the headers. There is no context
+  object, so there is one font at a time; `pfonts_load_font` on an already-loaded font
+  swaps it and resets the atlas.
+- The font buffer must outlive the font — stb keeps pointers into it. `pfonts_shutdown()`
+  is what frees it.
+
+## Pushing
+
+Use `/scripts/push` (per the user's global setup) rather than raw `git push`.

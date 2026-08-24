@@ -20,7 +20,7 @@ clean:
 install: all
 	mkdir -p /usr/local/include/pfonts
 	cp -f libpfonts.a /usr/local/lib
-	cp pfonts.h /usr/local/include/pfonts
+	cp -f pfonts.h shader.h truetype.h /usr/local/include/pfonts
 
 
 

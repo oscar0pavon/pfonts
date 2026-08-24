@@ -5,7 +5,9 @@
 
 GLuint pfont_texture_id;
 
-GLuint pfonts_sdf_texture;
+/* Set between pfonts_begin_text() and pfonts_end_text(): the GL state and the
+ * quad stream are open, so glyphs only emit vertices. */
+static int pfonts_is_batching = 0;
 
 void pfonts_set_ortho_projection(float width, float height){
 
@@ -33,16 +35,6 @@ void pfonts_draw_rect(PColor color,  float x, float y, float width, float height
         glVertex3f(x + width, y + height,-1);
         glVertex3f(x, y + height,-1);
     glEnd();
- 
-    //debug grid red border line
-    // glColor4f(1, 0, 0,1.f); 
-    // glLineWidth(1);
-    // glBegin(GL_LINE_LOOP);
-    //     glVertex3f(x, y,-1);
-    //     glVertex3f(x + width, y,-1);
-    //     glVertex3f(x + width, y + height,-1);
-    //     glVertex3f(x, y + height,-1);
-    // glEnd();
 }
 
 void pfonts_draw_char(uint8_t character, PColor color, float x, float y,
@@ -75,8 +67,6 @@ void pfonts_draw_char(uint8_t character, PColor color, float x, float y,
   uv4.x = char_x * char_size_x;
   uv4.y = (char_y + 1) * char_size_y;
 
-  float alpha_value = 0.f;
-
   glEnable(GL_BLEND);
   glEnable(GL_TEXTURE_2D);
 
@@ -103,93 +93,292 @@ void pfonts_draw_char(uint8_t character, PColor color, float x, float y,
   glDisable(GL_BLEND);
 }
 
-void pfonts_draw_glyph_from_atlas(PFontsAtlas* atlas,
-    int character, 
-    float x, float y, float scale){
-
-  PFontsGlyphInfo glyph = atlas->glyphs[character];
-
-  float w = glyph.bitmap_width;
-  float h = glyph.bitmap_height;
-
-  float x0 = floorf(x + (float)glyph.x_offset);
-  float y0 = floorf(y + (float)glyph.y_offset);
-  float x1 = x0 + w;
-  float y1 = y0 + h;
-
+static void pfonts_bind_text_state(){
   glUseProgram(pfonts_shader);
 
   glEnable(GL_TEXTURE_2D);
-
   glEnable(GL_BLEND);
-
-  glBindTexture(GL_TEXTURE_2D, atlas->texture_id);
-
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-  glBegin(GL_QUADS);
-      glTexCoord2f(glyph.u1, glyph.v0);
-      glVertex2f(x0, y1);
+  glBindTexture(GL_TEXTURE_2D, pfonts_atlas.texture_id);
+}
 
-      glTexCoord2f(glyph.u0, glyph.v0);
-      glVertex2f(x0, y0);
-
-      glTexCoord2f(glyph.u0, glyph.v1);
-      glVertex2f(x1, y0);
-
-      glTexCoord2f(glyph.u1, glyph.v1);
-      
-      glVertex2f(x1, y1);
-  glEnd();
-
+static void pfonts_unbind_text_state(){
   glDisable(GL_TEXTURE_2D);
-  
   glDisable(GL_BLEND);
 
   glUseProgram(0);
 }
 
-void pfonts_draw_with_texture_id(GLuint texture_id, float x, float y, float width, float height){
+void pfonts_begin_text(){
+  if (pfonts_is_batching)
+    return;
 
-  glUseProgram(pfonts_shader);
+  pfonts_atlas_upload(&pfonts_atlas);
 
-  glEnable(GL_TEXTURE_2D);
-
-  glEnable(GL_BLEND);
-
-  glBindTexture(GL_TEXTURE_2D, texture_id);
-
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  pfonts_bind_text_state();
 
   glBegin(GL_QUADS);
-      glTexCoord2f(0.0f, 1.0f);
-      glVertex2f(x, y);
 
-      glTexCoord2f(0.0f, 0.0f);
-      glVertex2f(x + width, y);
+  pfonts_is_batching = 1;
+}
 
-      glTexCoord2f(1.0f, 0.0f);
-      glVertex2f(x + width, y + height);
+void pfonts_end_text(){
+  if (!pfonts_is_batching)
+    return;
 
-      glTexCoord2f(1.0f, 1.0f);
-      glVertex2f(x, y + height);
   glEnd();
 
-  glDisable(GL_TEXTURE_2D);
-  
-  glDisable(GL_BLEND);
+  pfonts_unbind_text_state();
 
-  glUseProgram(0);
+  pfonts_is_batching = 0;
 }
 
-void pfonts_draw_sdf_char(float x, float y, float width, float height){
-  // pfonts_draw_with_texture_id(pfonts_sdf_texture, x, y , width, height);
-  //
-  // pfonts_draw_with_texture_id(pfonts_ascii_atlas.texture_id, 500, 300 , 256, 256);
+/* Emits the two triangles' worth of vertices for one glyph. The caller owns the
+ * surrounding glBegin/glEnd. */
+static void pfonts_emit_glyph_quad(const PFontsGlyphInfo* glyph, PColor color,
+                                   float x, float baseline_y){
+  /* stb_truetype offsets are already top left origin and y down, matching the
+   * ortho projection, so they are added to the pen position as they come. */
+  float x0 = floorf(x + glyph->x_offset + 0.5f);
+  float y0 = floorf(baseline_y + glyph->y_offset + 0.5f);
+  float x1 = x0 + (float)glyph->bitmap_width;
+  float y1 = y0 + (float)glyph->bitmap_height;
 
-  pfonts_draw_glyph_from_atlas(&pfonts_ascii_atlas, (int)'a', 100,200, 1);
+  glColor4f(color.r, color.g, color.b, 1.f);
 
+  glTexCoord2f(glyph->u0, glyph->v0);
+  glVertex2f(x0, y0);
+
+  glTexCoord2f(glyph->u1, glyph->v0);
+  glVertex2f(x1, y0);
+
+  glTexCoord2f(glyph->u1, glyph->v1);
+  glVertex2f(x1, y1);
+
+  glTexCoord2f(glyph->u0, glyph->v1);
+  glVertex2f(x0, y1);
 }
+
+/* U+2580..U+259F are defined as exact fractions of the character cell, and a
+ * font's outlines never land on the cell boundary exactly: at a 9 pixel cell
+ * FiraCode's full block inks about 8.84 pixels, so tiled blocks show a seam
+ * down every join. They are drawn as rectangles snapped to the cell instead,
+ * which is what a solid bar in a TUI is supposed to look like.
+ *
+ * Each entry is up to two rectangles in cell fractions (x0, y0, x1, y1) with y
+ * measured down from the top of the cell, plus the alpha for the shades. */
+typedef struct PFontsBlockElement {
+  float rects[2][4];
+  int rect_count;
+  float alpha;
+} PFontsBlockElement;
+
+#define E8 0.125f
+
+static int pfonts_get_block_element(uint32_t codepoint,
+                                    PFontsBlockElement* out) {
+  static const PFontsBlockElement elements[] = {
+      /* 2580 upper half */ {{{0, 0, 1, .5f}}, 1, 1},
+      /* 2581 lower 1/8 */  {{{0, 7 * E8, 1, 1}}, 1, 1},
+      /* 2582 lower 2/8 */  {{{0, 6 * E8, 1, 1}}, 1, 1},
+      /* 2583 lower 3/8 */  {{{0, 5 * E8, 1, 1}}, 1, 1},
+      /* 2584 lower half */ {{{0, 4 * E8, 1, 1}}, 1, 1},
+      /* 2585 lower 5/8 */  {{{0, 3 * E8, 1, 1}}, 1, 1},
+      /* 2586 lower 6/8 */  {{{0, 2 * E8, 1, 1}}, 1, 1},
+      /* 2587 lower 7/8 */  {{{0, 1 * E8, 1, 1}}, 1, 1},
+      /* 2588 full block */ {{{0, 0, 1, 1}}, 1, 1},
+      /* 2589 left 7/8 */   {{{0, 0, 7 * E8, 1}}, 1, 1},
+      /* 258A left 6/8 */   {{{0, 0, 6 * E8, 1}}, 1, 1},
+      /* 258B left 5/8 */   {{{0, 0, 5 * E8, 1}}, 1, 1},
+      /* 258C left half */  {{{0, 0, 4 * E8, 1}}, 1, 1},
+      /* 258D left 3/8 */   {{{0, 0, 3 * E8, 1}}, 1, 1},
+      /* 258E left 2/8 */   {{{0, 0, 2 * E8, 1}}, 1, 1},
+      /* 258F left 1/8 */   {{{0, 0, 1 * E8, 1}}, 1, 1},
+      /* 2590 right half */ {{{.5f, 0, 1, 1}}, 1, 1},
+      /* 2591 light shade */{{{0, 0, 1, 1}}, 1, .25f},
+      /* 2592 medium shade*/{{{0, 0, 1, 1}}, 1, .5f},
+      /* 2593 dark shade */ {{{0, 0, 1, 1}}, 1, .75f},
+      /* 2594 upper 1/8 */  {{{0, 0, 1, 1 * E8}}, 1, 1},
+      /* 2595 right 1/8 */  {{{7 * E8, 0, 1, 1}}, 1, 1},
+      /* 2596 lower left */ {{{0, .5f, .5f, 1}}, 1, 1},
+      /* 2597 lower right */{{{.5f, .5f, 1, 1}}, 1, 1},
+      /* 2598 upper left */ {{{0, 0, .5f, .5f}}, 1, 1},
+      /* 2599 all but UR */ {{{0, 0, .5f, 1}, {0, .5f, 1, 1}}, 2, 1},
+      /* 259A UL and LR */  {{{0, 0, .5f, .5f}, {.5f, .5f, 1, 1}}, 2, 1},
+      /* 259B all but LR */ {{{0, 0, 1, .5f}, {0, 0, .5f, 1}}, 2, 1},
+      /* 259C all but LL */ {{{0, 0, 1, .5f}, {.5f, 0, 1, 1}}, 2, 1},
+      /* 259D upper right */{{{.5f, 0, 1, .5f}}, 1, 1},
+      /* 259E UR and LL */  {{{.5f, 0, 1, .5f}, {0, .5f, .5f, 1}}, 2, 1},
+      /* 259F all but UL */ {{{.5f, 0, 1, 1}, {0, .5f, 1, 1}}, 2, 1},
+  };
+
+  if (codepoint < 0x2580 || codepoint > 0x259F)
+    return 0;
+
+  *out = elements[codepoint - 0x2580];
+
+  return 1;
+}
+
+/* Emits one cell aligned rectangle, sampling the atlas' opaque patch so it can
+ * share the glyph batch and shader. */
+static void pfonts_emit_block_element(const PFontsBlockElement* element,
+                                      PColor color, float x, float baseline_y) {
+  float cell_left = floorf(x + 0.5f);
+  float cell_top = floorf(baseline_y - pfonts_get_ascent() + 0.5f);
+  float cell_width = pfonts_get_cell_width();
+  float cell_height = pfonts_get_cell_height();
+
+  glColor4f(color.r, color.g, color.b, element->alpha);
+
+  for (int i = 0; i < element->rect_count; i++) {
+    const float* rect = element->rects[i];
+
+    /* Rounded off the cell origin, so a fraction of 1 lands exactly on the
+     * next cell's edge and neighbouring blocks meet with no seam. */
+    float x0 = cell_left + floorf(rect[0] * cell_width + 0.5f);
+    float y0 = cell_top + floorf(rect[1] * cell_height + 0.5f);
+    float x1 = cell_left + floorf(rect[2] * cell_width + 0.5f);
+    float y1 = cell_top + floorf(rect[3] * cell_height + 0.5f);
+
+    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glVertex2f(x0, y0);
+    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glVertex2f(x1, y0);
+    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glVertex2f(x1, y1);
+    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glVertex2f(x0, y1);
+  }
+}
+
+void pfonts_draw_glyph(uint32_t codepoint, PColor color, float x,
+                       float baseline_y){
+
+  PFontsBlockElement element;
+
+  if (pfonts_get_block_element(codepoint, &element)) {
+    if (pfonts_is_batching) {
+      pfonts_emit_block_element(&element, color, x, baseline_y);
+      return;
+    }
+
+    pfonts_atlas_upload(&pfonts_atlas);
+    pfonts_bind_text_state();
+
+    glBegin(GL_QUADS);
+    pfonts_emit_block_element(&element, color, x, baseline_y);
+    glEnd();
+
+    pfonts_unbind_text_state();
+    return;
+  }
+
+  PFontsGlyphInfo* glyph = pfonts_atlas_get_glyph(&pfonts_atlas, codepoint);
+
+  if (!glyph || glyph->bitmap_width == 0)
+    return;
+
+  if (pfonts_is_batching) {
+    /* A newly cached glyph cannot be uploaded inside glBegin/glEnd, so close
+     * the quad stream, push the atlas, and reopen it. */
+    if (pfonts_atlas.is_dirty) {
+      PFontsGlyphInfo glyph_copy = *glyph;
+
+      glEnd();
+      pfonts_atlas_upload(&pfonts_atlas);
+      glBindTexture(GL_TEXTURE_2D, pfonts_atlas.texture_id);
+      glBegin(GL_QUADS);
+
+      pfonts_emit_glyph_quad(&glyph_copy, color, x, baseline_y);
+      return;
+    }
+
+    pfonts_emit_glyph_quad(glyph, color, x, baseline_y);
+    return;
+  }
+
+  PFontsGlyphInfo glyph_copy = *glyph;
+
+  pfonts_atlas_upload(&pfonts_atlas);
+
+  pfonts_bind_text_state();
+
+  glBegin(GL_QUADS);
+  pfonts_emit_glyph_quad(&glyph_copy, color, x, baseline_y);
+  glEnd();
+
+  pfonts_unbind_text_state();
+}
+
+/* Minimal UTF-8 decoder: returns the codepoint and advances *text past it. */
+static uint32_t pfonts_utf8_next(const char** text){
+  const unsigned char* bytes = (const unsigned char*)*text;
+  unsigned char first = bytes[0];
+
+  int extra;
+  uint32_t codepoint;
+
+  if (first < 0x80) {
+    *text += 1;
+    return first;
+  } else if ((first & 0xE0) == 0xC0) {
+    extra = 1;
+    codepoint = first & 0x1F;
+  } else if ((first & 0xF0) == 0xE0) {
+    extra = 2;
+    codepoint = first & 0x0F;
+  } else if ((first & 0xF8) == 0xF0) {
+    extra = 3;
+    codepoint = first & 0x07;
+  } else {
+    *text += 1;
+    return 0xFFFD;
+  }
+
+  for (int i = 1; i <= extra; i++) {
+    if ((bytes[i] & 0xC0) != 0x80) {
+      /* Truncated sequence, consume what was valid and report it as invalid. */
+      *text += i;
+      return 0xFFFD;
+    }
+
+    codepoint = (codepoint << 6) | (bytes[i] & 0x3F);
+  }
+
+  *text += extra + 1;
+
+  return codepoint;
+}
+
+float pfonts_draw_text(const char* utf8_text, PColor color, float x,
+                       float baseline_y){
+  if (!utf8_text)
+    return x;
+
+  int was_batching = pfonts_is_batching;
+
+  if (!was_batching)
+    pfonts_begin_text();
+
+  const char* cursor = utf8_text;
+  float pen_x = x;
+
+  while (*cursor) {
+    uint32_t codepoint = pfonts_utf8_next(&cursor);
+
+    pfonts_draw_glyph(codepoint, color, pen_x, baseline_y);
+
+    pen_x += pfonts_get_glyph_advance(codepoint);
+  }
+
+  if (!was_batching)
+    pfonts_end_text();
+
+  return pen_x;
+}
+
 void pfonts_generate_texture_sdf(GLuint* texture, const char* image_data, int width, int height) {
     glGenTextures(1, texture);
     glBindTexture(GL_TEXTURE_2D, *texture);
