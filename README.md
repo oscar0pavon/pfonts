@@ -83,12 +83,14 @@ pfonts_end_text();
 
 Notes
 ------------
-Glyphs are signed distance fields, which antialias well at any size but cannot
-represent a shape finer than a pixel or a line that has to join across a cell
-edge. Box drawing, braille and powerline glyphs are therefore rasterized as
-plain coverage, and the block elements `U+2580..U+259F` are drawn as rectangles
-snapped to the cell — no font inks a full block exactly one cell wide, so tiled
-blocks would otherwise show a seam at every join.
+Glyphs are rasterized as antialiased coverage at the size they are drawn, so
+text is as sharp as the font allows. The shader applies a gamma of 1.45 to the
+coverage, because `stb_truetype` does not hint and unhinted text otherwise looks
+washed out; override `PFONTS_TEXT_GAMMA` at build time to taste.
+
+The block elements `U+2580..U+259F` are drawn as rectangles snapped to the cell
+rather than from the font's outlines — no font inks a full block exactly one
+cell wide, so tiled blocks would otherwise show a seam at every join.
 
 Drawing is deliberately fixed function (`glBegin`/`glEnd`, `glOrtho`), not
 VAO/VBO.

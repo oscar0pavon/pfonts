@@ -10,12 +10,6 @@
 #include "pfonts.h"
 #include "shader.h"
 
-/* SDF rasterization parameters. `onedge` is the value stb_truetype writes where
- * the glyph outline is, so the shader thresholds the distance field there:
- * keep it at 128 to match the 0.5 cutoff in shader.c. */
-#define PFONTS_SDF_PADDING 4
-#define PFONTS_SDF_ONEDGE 128
-
 #define PFONTS_ATLAS_START_SIZE 512
 #define PFONTS_ATLAS_MAX_SIZE 4096
 
@@ -129,24 +123,6 @@ static int pfonts_atlas_pack(PFontsAtlas* atlas, int width, int height,
   return 1;
 }
 
-/* A distance field cannot describe shapes that are finer than a texel or that
- * must line up exactly with the cell edges, which is most of what a TUI draws:
- * the shaded blocks are dither patterns, and box drawing has to join seamlessly
- * across neighbouring cells. Those ranges are rasterized as plain coverage
- * instead. The shader reads both the same way, because a coverage edge rising
- * over one texel makes fwidth() about 1.0, and the smoothstep around 0.5 then
- * passes the coverage through nearly unchanged. */
-static int pfonts_codepoint_uses_sdf(uint32_t codepoint) {
-  if (codepoint >= 0x2500 && codepoint <= 0x25FF) /* box drawing, blocks */
-    return 0;
-  if (codepoint >= 0x2800 && codepoint <= 0x28FF) /* braille patterns */
-    return 0;
-  if (codepoint >= 0xE0A0 && codepoint <= 0xE0D4) /* powerline */
-    return 0;
-
-  return 1;
-}
-
 /* Reserves a small fully opaque patch and remembers the UV of its centre. */
 static void pfonts_atlas_reserve_white(PFontsAtlas* atlas) {
   const int size = 4;
@@ -180,54 +156,36 @@ static int pfonts_atlas_add_glyph(PFontsAtlas* atlas, uint32_t codepoint,
   int width, height, x_offset, y_offset;
   int atlas_x, atlas_y;
 
-  if (!pfonts_codepoint_uses_sdf(codepoint)) {
-    int box_x0, box_y0, box_x1, box_y1;
+  /* Glyphs are rasterized at the size they are drawn at, one texel to one
+   * pixel, so this is plain antialiased coverage rather than a distance field.
+   * A distance field only pays for itself when glyphs get scaled, and at 1:1 it
+   * costs sharpness: the shader has to soften every edge over a pixel or so,
+   * which both blurs the glyph and fattens it. */
+  int box_x0, box_y0, box_x1, box_y1;
 
-    stbtt_GetGlyphBitmapBox(&pfonts_loaded_font, glyph_index,
-                            pfonts_font_scale, pfonts_font_scale, &box_x0,
-                            &box_y0, &box_x1, &box_y1);
+  stbtt_GetGlyphBitmapBox(&pfonts_loaded_font, glyph_index, pfonts_font_scale,
+                          pfonts_font_scale, &box_x0, &box_y0, &box_x1,
+                          &box_y1);
 
-    width = box_x1 - box_x0;
-    height = box_y1 - box_y0;
+  width = box_x1 - box_x0;
+  height = box_y1 - box_y0;
 
-    if (width <= 0 || height <= 0)
-      return 1; /* blank glyph, the advance is all that matters */
+  /* Whitespace has no outline. The entry stays valid with an advance and no
+   * bitmap, so it is not re-rasterized on every frame. */
+  if (width <= 0 || height <= 0)
+    return 1;
 
-    if (!pfonts_atlas_pack(atlas, width, height, &atlas_x, &atlas_y))
-      return 0;
+  if (!pfonts_atlas_pack(atlas, width, height, &atlas_x, &atlas_y))
+    return 0;
 
-    /* Rendered straight into the atlas, which is why the stride is passed. */
-    stbtt_MakeGlyphBitmap(&pfonts_loaded_font,
-                          &atlas->data[atlas_y * atlas->width + atlas_x], width,
-                          height, atlas->width, pfonts_font_scale,
-                          pfonts_font_scale, glyph_index);
+  /* Rendered straight into the atlas, which is why the stride is passed. */
+  stbtt_MakeGlyphBitmap(&pfonts_loaded_font,
+                        &atlas->data[atlas_y * atlas->width + atlas_x], width,
+                        height, atlas->width, pfonts_font_scale,
+                        pfonts_font_scale, glyph_index);
 
-    x_offset = box_x0;
-    y_offset = box_y0;
-  } else {
-    /* Whitespace has no outline: stb returns NULL and the entry stays valid
-     * with an advance but no bitmap, so it is not re-rasterized every frame. */
-    unsigned char* sdf_image_data = stbtt_GetGlyphSDF(
-        &pfonts_loaded_font, pfonts_font_scale, glyph_index,
-        PFONTS_SDF_PADDING, PFONTS_SDF_ONEDGE,
-        (float)PFONTS_SDF_ONEDGE / PFONTS_SDF_PADDING, &width, &height,
-        &x_offset, &y_offset);
-
-    if (!sdf_image_data)
-      return 1;
-
-    if (!pfonts_atlas_pack(atlas, width, height, &atlas_x, &atlas_y)) {
-      stbtt_FreeSDF(sdf_image_data, NULL);
-      return 0;
-    }
-
-    for (int row = 0; row < height; row++) {
-      memcpy(&atlas->data[(atlas_y + row) * atlas->width + atlas_x],
-             &sdf_image_data[row * width], width);
-    }
-
-    stbtt_FreeSDF(sdf_image_data, NULL);
-  }
+  x_offset = box_x0;
+  y_offset = box_y0;
 
   out->bitmap_width = width;
   out->bitmap_height = height;
@@ -385,7 +343,7 @@ void pfonts_atlas_upload(PFontsAtlas* atlas) {
     return;
 
   if (atlas->texture_id == 0) {
-    pfonts_generate_texture_sdf(&atlas->texture_id, (const char*)atlas->data,
+    pfonts_generate_texture_gray(&atlas->texture_id, (const char*)atlas->data,
                                 atlas->width, atlas->height);
   } else {
     glBindTexture(GL_TEXTURE_2D, atlas->texture_id);

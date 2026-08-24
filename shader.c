@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include "pfonts.h"
 
+#ifndef PFONTS_TEXT_GAMMA
+#define PFONTS_TEXT_GAMMA "1.45"
+#endif
+
 GLuint pfonts_shader;
 
 /* gl_Color carries the per glyph colour set with glColor4f, so a whole screen
@@ -17,17 +21,23 @@ static const char * pfonts_vertex_shader =
 "}";
 
 
-/* The atlas stores a signed distance field with the outline at 128/255, so the
- * glyph is everything above 0.5. fwidth() gives the screen space rate of change
- * of that distance, which is the width to antialias over. */
+/* The atlas holds antialiased coverage rasterized at the size it is drawn at,
+ * so the texel is essentially the alpha already: there is nothing to threshold
+ * or smooth, and doing so would only blur and fatten the glyph.
+ *
+ * The gamma is the one adjustment. stb_truetype does not hint, so a stem that
+ * is 1.3 pixels wide is spread over two pixels at about 65% each instead of
+ * being snapped to one solid pixel the way a hinting rasterizer would, and the
+ * text comes out looking washed out. Pulling the midtones up restores the
+ * weight. Below 1.0 would thin the text out again. */
 static const char * pfonts_fragment_shader = 
 "#version 120\n"
 "uniform sampler2D u_texture;\n"
+"const float gamma = " PFONTS_TEXT_GAMMA ";\n"
 "void main() {\n"
-"    float dist = texture2D(u_texture, gl_TexCoord[0].st).r;\n"
-"    float width = fwidth(dist);\n"
-"    float alpha = smoothstep(0.5 - width, 0.5 + width, dist);\n"
-"    gl_FragColor = vec4(gl_Color.rgb, gl_Color.a * alpha);\n"
+"    float coverage = texture2D(u_texture, gl_TexCoord[0].st).r;\n"
+"    coverage = pow(coverage, 1.0 / gamma);\n"
+"    gl_FragColor = vec4(gl_Color.rgb, gl_Color.a * coverage);\n"
 "}";
 
 void pfonts_create_shaders(){

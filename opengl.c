@@ -379,7 +379,7 @@ float pfonts_draw_text(const char* utf8_text, PColor color, float x,
   return pen_x;
 }
 
-void pfonts_generate_texture_sdf(GLuint* texture, const char* image_data, int width, int height) {
+void pfonts_generate_texture_gray(GLuint* texture, const char* image_data, int width, int height) {
     glGenTextures(1, texture);
     glBindTexture(GL_TEXTURE_2D, *texture);
 

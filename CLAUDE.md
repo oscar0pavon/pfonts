@@ -69,24 +69,33 @@ Codepoints the font lacks fall back to U+FFFD when the font has it, otherwise to
 `.notdef` (glyph index 0). Whitespace has no outline, so it is cached with a valid
 advance and an empty bitmap rather than being re-rasterized every frame.
 
-### SDF vs coverage vs procedural
+### Coverage, not distance fields
 
-Three rasterization paths, and picking the wrong one is the usual source of ugly output:
+Glyphs are rasterized with `stbtt_MakeGlyphBitmap` as plain antialiased coverage, one
+texel per pixel, at the size they will be drawn. The fragment shader takes the texel as
+the alpha directly.
 
-1. **SDF** (default) — `stbtt_GetGlyphSDF` with `onedge = 128`, which is why the shader
-   thresholds at 0.5. Change one and you must change the other.
-2. **Coverage** (`pfonts_codepoint_uses_sdf()` returns 0: box drawing U+2500–U+25FF,
-   braille, powerline) — plain `stbtt_MakeGlyphBitmap`. A distance field cannot represent
-   shapes finer than a texel or lines that must join across cell edges. The *same* shader
-   reads both: a coverage edge rising over one texel makes `fwidth()` about 1.0, so the
-   smoothstep around 0.5 passes coverage through nearly unchanged.
-3. **Procedural** (block elements U+2580–U+259F, in opengl.c) — drawn as rectangles
-   snapped to the cell. These are defined as exact fractions of the cell, and no font's
-   outlines land on the cell boundary exactly: FiraCode's full block inks ~8.84px in a 9px
-   cell, so tiled blocks showed a seam at every join. The rectangles sample a small opaque
-   patch reserved in the atlas (`white_u`/`white_v`), so they share the glyph batch and
-   shader instead of breaking the quad stream. The shades ░▒▓ are drawn as flat 25/50/75%
-   alpha, which reads better than the font's dither at terminal sizes.
+It used to use `stbtt_GetGlyphSDF`, and that was wrong here. A distance field is worth it
+only when glyphs get **scaled**; this atlas is always rasterized at the display size, so
+the shader had to soften every edge with `smoothstep`/`fwidth` for nothing. Measured
+against foot rendering the same string, the SDF laid down **27% more ink** — visibly
+fatter and blurrier. Don't reintroduce it without a scaling use case; if zoom lands, the
+right move is to re-rasterize the atlas at the new size (which `pfonts_load_font` already
+does), not to go back to SDF.
+
+The one adjustment is `PFONTS_TEXT_GAMMA` in shader.c, default `1.45`. stb_truetype does
+no hinting, so a 1.3px stem spreads over two pixels at ~65% instead of being snapped to
+one solid pixel, and text looks washed out; pulling the midtones up restores the weight.
+1.45 was picked by matching foot's measured ink (366.6 vs its 367.4), not by taste —
+re-measure rather than eyeball it if you change it.
+
+**Block elements U+2580..U+259F are drawn procedurally** (opengl.c), as rectangles
+snapped to the cell, because they are defined as exact fractions of the cell and no
+font's outlines land on the cell boundary exactly: FiraCode's full block inks ~8.84px in
+a 9px cell, so tiled blocks showed a seam at every join. The rectangles sample a small
+opaque patch reserved in the atlas (`white_u`/`white_v`), so they share the glyph batch
+and shader instead of breaking the quad stream. The shades are flat 25/50/75% alpha,
+which reads better than the font's dither at terminal sizes.
 
 ### Rendering model
 

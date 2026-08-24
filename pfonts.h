@@ -80,7 +80,7 @@ void pfonts_load_image_data(const char* image_data, int width, int height);
 
 void pfonts_generate_texture(GLuint* texture, const char* image_data, int width, int height);
 
-void pfonts_generate_texture_sdf(GLuint* texture, const char* image_data, int width, int height);
+void pfonts_generate_texture_gray(GLuint* texture, const char* image_data, int width, int height);
 
 extern GLuint pfont_texture_id;
 
