@@ -5,7 +5,7 @@
 #include "pfonts.h"
 
 #ifndef PFONTS_TEXT_GAMMA
-#define PFONTS_TEXT_GAMMA "1.45"
+#define PFONTS_TEXT_GAMMA "1.8"
 #endif
 
 GLuint pfonts_shader;

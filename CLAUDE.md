@@ -83,11 +83,15 @@ fatter and blurrier. Don't reintroduce it without a scaling use case; if zoom la
 right move is to re-rasterize the atlas at the new size (which `pfonts_load_font` already
 does), not to go back to SDF.
 
-The one adjustment is `PFONTS_TEXT_GAMMA` in shader.c, default `1.45`. stb_truetype does
+The one adjustment is `PFONTS_TEXT_GAMMA` in shader.c, default `1.8`. stb_truetype does
 no hinting, so a 1.3px stem spreads over two pixels at ~65% instead of being snapped to
 one solid pixel, and text looks washed out; pulling the midtones up restores the weight.
-1.45 was picked by matching foot's measured ink (366.6 vs its 367.4), not by taste —
-re-measure rather than eyeball it if you change it.
+1.45 was the original value, picked by matching foot's measured ink (366.6 vs its 367.4).
+It was raised to 1.8 because ~75% of a glyph's ink is partial coverage, which blends with
+the cell background: over a neutral background that is invisible, but over a saturated
+one (a diff's `#005f00`) every stroke takes the background's hue and grey text reads as
+green. 1.8 lays down 7.6% more ink than foot, measured the same way — deliberately off
+foot's weight, so re-measure rather than eyeball it if you change it again.
 
 **Block elements U+2580..U+259F are drawn procedurally** (opengl.c), as rectangles
 snapped to the cell, because they are defined as exact fractions of the cell and no

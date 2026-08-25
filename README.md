@@ -84,9 +84,10 @@ pfonts_end_text();
 Notes
 ------------
 Glyphs are rasterized as antialiased coverage at the size they are drawn, so
-text is as sharp as the font allows. The shader applies a gamma of 1.45 to the
+text is as sharp as the font allows. The shader applies a gamma of 1.8 to the
 coverage, because `stb_truetype` does not hint and unhinted text otherwise looks
-washed out; override `PFONTS_TEXT_GAMMA` at build time to taste.
+washed out — and its partial-coverage pixels pick up the hue of whatever they are
+drawn over; override `PFONTS_TEXT_GAMMA` at build time to taste.
 
 The block elements `U+2580..U+259F` are drawn as rectangles snapped to the cell
 rather than from the font's outlines — no font inks a full block exactly one
