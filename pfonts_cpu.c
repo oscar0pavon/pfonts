@@ -19,7 +19,15 @@ static unsigned char* pfonts_cpu_mask_data = NULL;
 static int pfonts_cpu_mask_width = 0;
 static int pfonts_cpu_mask_height = 0;
 
+#define PFONTS_CPU_ATLAS_START_SIZE 512
+
 void pfonts_cpu_init(){
+  if(!pfonts_atlas.data){
+    if(!pfonts_init_atlas(&pfonts_atlas, PFONTS_CPU_ATLAS_START_SIZE,
+                          PFONTS_CPU_ATLAS_START_SIZE))
+      return;
+  }
+
   pfonts_atlas_preload_range(&pfonts_atlas, 32, 126);
 }
 
