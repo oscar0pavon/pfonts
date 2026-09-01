@@ -1,7 +1,7 @@
 
 CC = cc
 
-FLAGS = -g
+FLAGS = -g $(shell pkg-config --cflags pixman-1)
 
 SRC = $(wildcard *.c)
 OBJ = $(SRC:.c=.o)
@@ -20,7 +20,7 @@ clean:
 install: all
 	mkdir -p /usr/local/include/pfonts
 	cp -f libpfonts.a /usr/local/lib
-	cp -f pfonts.h shader.h truetype.h /usr/local/include/pfonts
+	cp -f pfonts.h shader.h truetype.h pfonts_cpu.h /usr/local/include/pfonts
 
 
 

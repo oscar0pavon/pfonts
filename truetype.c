@@ -33,6 +33,52 @@ static float pfonts_cell_height = 0.f;
 
 PFontsAtlas pfonts_atlas;
 
+#define E8 0.125f
+
+int pfonts_get_block_element(uint32_t codepoint, PFontsBlockElement* out) {
+  static const PFontsBlockElement elements[] = {
+      /* 2580 upper half */ {{{0, 0, 1, .5f}}, 1, 1},
+      /* 2581 lower 1/8 */  {{{0, 7 * E8, 1, 1}}, 1, 1},
+      /* 2582 lower 2/8 */  {{{0, 6 * E8, 1, 1}}, 1, 1},
+      /* 2583 lower 3/8 */  {{{0, 5 * E8, 1, 1}}, 1, 1},
+      /* 2584 lower half */ {{{0, 4 * E8, 1, 1}}, 1, 1},
+      /* 2585 lower 5/8 */  {{{0, 3 * E8, 1, 1}}, 1, 1},
+      /* 2586 lower 6/8 */  {{{0, 2 * E8, 1, 1}}, 1, 1},
+      /* 2587 lower 7/8 */  {{{0, 1 * E8, 1, 1}}, 1, 1},
+      /* 2588 full block */ {{{0, 0, 1, 1}}, 1, 1},
+      /* 2589 left 7/8 */   {{{0, 0, 7 * E8, 1}}, 1, 1},
+      /* 258A left 6/8 */   {{{0, 0, 6 * E8, 1}}, 1, 1},
+      /* 258B left 5/8 */   {{{0, 0, 5 * E8, 1}}, 1, 1},
+      /* 258C left half */  {{{0, 0, 4 * E8, 1}}, 1, 1},
+      /* 258D left 3/8 */   {{{0, 0, 3 * E8, 1}}, 1, 1},
+      /* 258E left 2/8 */   {{{0, 0, 2 * E8, 1}}, 1, 1},
+      /* 258F left 1/8 */   {{{0, 0, 1 * E8, 1}}, 1, 1},
+      /* 2590 right half */ {{{.5f, 0, 1, 1}}, 1, 1},
+      /* 2591 light shade */{{{0, 0, 1, 1}}, 1, .25f},
+      /* 2592 medium shade*/{{{0, 0, 1, 1}}, 1, .5f},
+      /* 2593 dark shade */ {{{0, 0, 1, 1}}, 1, .75f},
+      /* 2594 upper 1/8 */  {{{0, 0, 1, 1 * E8}}, 1, 1},
+      /* 2595 right 1/8 */  {{{7 * E8, 0, 1, 1}}, 1, 1},
+      /* 2596 lower left */ {{{0, .5f, .5f, 1}}, 1, 1},
+      /* 2597 lower right */{{{.5f, .5f, 1, 1}}, 1, 1},
+      /* 2598 upper left */ {{{0, 0, .5f, .5f}}, 1, 1},
+      /* 2599 all but UR */ {{{0, 0, .5f, 1}, {0, .5f, 1, 1}}, 2, 1},
+      /* 259A UL and LR */  {{{0, 0, .5f, .5f}, {.5f, .5f, 1, 1}}, 2, 1},
+      /* 259B all but LR */ {{{0, 0, 1, .5f}, {0, 0, .5f, 1}}, 2, 1},
+      /* 259C all but LL */ {{{0, 0, 1, .5f}, {.5f, 0, 1, 1}}, 2, 1},
+      /* 259D upper right */{{{.5f, 0, 1, .5f}}, 1, 1},
+      /* 259E UR and LL */  {{{.5f, 0, 1, .5f}, {0, .5f, .5f, 1}}, 2, 1},
+      /* 259F all but UL */ {{{.5f, 0, 1, 1}, {0, .5f, 1, 1}}, 2, 1},
+  };
+
+  if (codepoint < 0x2580 || codepoint > 0x259F)
+    return 0;
+
+  *out = elements[codepoint - 0x2580];
+
+  return 1;
+}
+
 /* stb's scaling regularly lands a hair above a whole pixel (10.000001 for a
  * 10 pixel advance), and a plain ceilf() would then add a full pixel to every
  * cell. Anything within a small tolerance of an exact pixel counts as exact. */

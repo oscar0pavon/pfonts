@@ -42,6 +42,25 @@ typedef struct PFontsAtlas {
 
 extern PFontsAtlas pfonts_atlas;
 
+/* U+2580..U+259F are defined as exact fractions of the character cell, and a
+ * font's outlines never land on the cell boundary exactly: at a 9 pixel cell
+ * FiraCode's full block inks about 8.84 pixels, so tiled blocks show a seam
+ * down every join. Both drawing backends draw these as rectangles snapped to
+ * the cell instead, which is what a solid bar in a TUI is supposed to look
+ * like - this table is shared so they agree on the shapes.
+ *
+ * Each entry is up to two rectangles in cell fractions (x0, y0, x1, y1) with y
+ * measured down from the top of the cell, plus the alpha for the shades. */
+typedef struct PFontsBlockElement {
+  float rects[2][4];
+  int rect_count;
+  float alpha;
+} PFontsBlockElement;
+
+/* Returns 1 and fills *out if codepoint is one of the block elements, 0
+ * otherwise. */
+int pfonts_get_block_element(uint32_t codepoint, PFontsBlockElement* out);
+
 int pfonts_init_atlas(PFontsAtlas* atlas, int width, int height);
 
 void pfonts_free_atlas(PFontsAtlas* atlas);

@@ -160,67 +160,6 @@ static void pfonts_emit_glyph_quad(const PFontsGlyphInfo* glyph, PColor color,
   glVertex2f(x0, y1);
 }
 
-/* U+2580..U+259F are defined as exact fractions of the character cell, and a
- * font's outlines never land on the cell boundary exactly: at a 9 pixel cell
- * FiraCode's full block inks about 8.84 pixels, so tiled blocks show a seam
- * down every join. They are drawn as rectangles snapped to the cell instead,
- * which is what a solid bar in a TUI is supposed to look like.
- *
- * Each entry is up to two rectangles in cell fractions (x0, y0, x1, y1) with y
- * measured down from the top of the cell, plus the alpha for the shades. */
-typedef struct PFontsBlockElement {
-  float rects[2][4];
-  int rect_count;
-  float alpha;
-} PFontsBlockElement;
-
-#define E8 0.125f
-
-static int pfonts_get_block_element(uint32_t codepoint,
-                                    PFontsBlockElement* out) {
-  static const PFontsBlockElement elements[] = {
-      /* 2580 upper half */ {{{0, 0, 1, .5f}}, 1, 1},
-      /* 2581 lower 1/8 */  {{{0, 7 * E8, 1, 1}}, 1, 1},
-      /* 2582 lower 2/8 */  {{{0, 6 * E8, 1, 1}}, 1, 1},
-      /* 2583 lower 3/8 */  {{{0, 5 * E8, 1, 1}}, 1, 1},
-      /* 2584 lower half */ {{{0, 4 * E8, 1, 1}}, 1, 1},
-      /* 2585 lower 5/8 */  {{{0, 3 * E8, 1, 1}}, 1, 1},
-      /* 2586 lower 6/8 */  {{{0, 2 * E8, 1, 1}}, 1, 1},
-      /* 2587 lower 7/8 */  {{{0, 1 * E8, 1, 1}}, 1, 1},
-      /* 2588 full block */ {{{0, 0, 1, 1}}, 1, 1},
-      /* 2589 left 7/8 */   {{{0, 0, 7 * E8, 1}}, 1, 1},
-      /* 258A left 6/8 */   {{{0, 0, 6 * E8, 1}}, 1, 1},
-      /* 258B left 5/8 */   {{{0, 0, 5 * E8, 1}}, 1, 1},
-      /* 258C left half */  {{{0, 0, 4 * E8, 1}}, 1, 1},
-      /* 258D left 3/8 */   {{{0, 0, 3 * E8, 1}}, 1, 1},
-      /* 258E left 2/8 */   {{{0, 0, 2 * E8, 1}}, 1, 1},
-      /* 258F left 1/8 */   {{{0, 0, 1 * E8, 1}}, 1, 1},
-      /* 2590 right half */ {{{.5f, 0, 1, 1}}, 1, 1},
-      /* 2591 light shade */{{{0, 0, 1, 1}}, 1, .25f},
-      /* 2592 medium shade*/{{{0, 0, 1, 1}}, 1, .5f},
-      /* 2593 dark shade */ {{{0, 0, 1, 1}}, 1, .75f},
-      /* 2594 upper 1/8 */  {{{0, 0, 1, 1 * E8}}, 1, 1},
-      /* 2595 right 1/8 */  {{{7 * E8, 0, 1, 1}}, 1, 1},
-      /* 2596 lower left */ {{{0, .5f, .5f, 1}}, 1, 1},
-      /* 2597 lower right */{{{.5f, .5f, 1, 1}}, 1, 1},
-      /* 2598 upper left */ {{{0, 0, .5f, .5f}}, 1, 1},
-      /* 2599 all but UR */ {{{0, 0, .5f, 1}, {0, .5f, 1, 1}}, 2, 1},
-      /* 259A UL and LR */  {{{0, 0, .5f, .5f}, {.5f, .5f, 1, 1}}, 2, 1},
-      /* 259B all but LR */ {{{0, 0, 1, .5f}, {0, 0, .5f, 1}}, 2, 1},
-      /* 259C all but LL */ {{{0, 0, 1, .5f}, {.5f, 0, 1, 1}}, 2, 1},
-      /* 259D upper right */{{{.5f, 0, 1, .5f}}, 1, 1},
-      /* 259E UR and LL */  {{{.5f, 0, 1, .5f}, {0, .5f, .5f, 1}}, 2, 1},
-      /* 259F all but UL */ {{{.5f, 0, 1, 1}, {0, .5f, 1, 1}}, 2, 1},
-  };
-
-  if (codepoint < 0x2580 || codepoint > 0x259F)
-    return 0;
-
-  *out = elements[codepoint - 0x2580];
-
-  return 1;
-}
-
 /* Emits one cell aligned rectangle, sampling the atlas' opaque patch so it can
  * share the glyph batch and shader. */
 static void pfonts_emit_block_element(const PFontsBlockElement* element,
