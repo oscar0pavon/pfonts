@@ -81,13 +81,27 @@ static pixman_image_t* pfonts_cpu_target_image(){
 }
 
 /* PColor components are 0..1 float; pixman solid fills want premultiplied
- * 16-bit-per-channel, full alpha since terminal output is always opaque. */
+ * 16-bit-per-channel, full alpha since terminal output is always opaque.
+ *
+ * The channel is clamped before the cast: GL clamped out-of-range colours to
+ * [0,1] on its own, but a C cast of anything past 1.0 wraps the uint16_t and
+ * turns a full-intensity channel into ~0, i.e. white silently draws black. */
+static uint16_t pfonts_cpu_channel(float value){
+  if(value <= 0.f)
+    return 0;
+
+  if(value >= 1.f)
+    return 65535;
+
+  return (uint16_t)(value * 65535.f);
+}
+
 static pixman_color_t pfonts_cpu_to_pixman_color(PColor color, float alpha){
   pixman_color_t out;
-  out.red = (uint16_t)(color.r * alpha * 65535.f);
-  out.green = (uint16_t)(color.g * alpha * 65535.f);
-  out.blue = (uint16_t)(color.b * alpha * 65535.f);
-  out.alpha = (uint16_t)(alpha * 65535.f);
+  out.red = pfonts_cpu_channel(color.r * alpha);
+  out.green = pfonts_cpu_channel(color.g * alpha);
+  out.blue = pfonts_cpu_channel(color.b * alpha);
+  out.alpha = pfonts_cpu_channel(alpha);
   return out;
 }
 
