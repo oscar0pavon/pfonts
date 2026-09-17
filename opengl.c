@@ -100,7 +100,7 @@ static void pfonts_bind_text_state(){
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-  glBindTexture(GL_TEXTURE_2D, pfonts_atlas.texture_id);
+  glBindTexture(GL_TEXTURE_2D, pfonts_atlas->texture_id);
 }
 
 static void pfonts_unbind_text_state(){
@@ -114,7 +114,7 @@ void pfonts_begin_text(){
   if (pfonts_is_batching)
     return;
 
-  pfonts_atlas_upload(&pfonts_atlas);
+  pfonts_atlas_upload(pfonts_atlas);
 
   pfonts_bind_text_state();
 
@@ -181,13 +181,13 @@ static void pfonts_emit_block_element(const PFontsBlockElement* element,
     float x1 = cell_left + floorf(rect[2] * cell_width + 0.5f);
     float y1 = cell_top + floorf(rect[3] * cell_height + 0.5f);
 
-    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glTexCoord2f(pfonts_atlas->white_u, pfonts_atlas->white_v);
     glVertex2f(x0, y0);
-    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glTexCoord2f(pfonts_atlas->white_u, pfonts_atlas->white_v);
     glVertex2f(x1, y0);
-    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glTexCoord2f(pfonts_atlas->white_u, pfonts_atlas->white_v);
     glVertex2f(x1, y1);
-    glTexCoord2f(pfonts_atlas.white_u, pfonts_atlas.white_v);
+    glTexCoord2f(pfonts_atlas->white_u, pfonts_atlas->white_v);
     glVertex2f(x0, y1);
   }
 }
@@ -203,7 +203,7 @@ void pfonts_draw_glyph(uint32_t codepoint, PColor color, float x,
       return;
     }
 
-    pfonts_atlas_upload(&pfonts_atlas);
+    pfonts_atlas_upload(pfonts_atlas);
     pfonts_bind_text_state();
 
     glBegin(GL_QUADS);
@@ -214,7 +214,7 @@ void pfonts_draw_glyph(uint32_t codepoint, PColor color, float x,
     return;
   }
 
-  PFontsGlyphInfo* glyph = pfonts_atlas_get_glyph(&pfonts_atlas, codepoint);
+  PFontsGlyphInfo* glyph = pfonts_atlas_get_glyph(pfonts_atlas, codepoint);
 
   if (!glyph || glyph->bitmap_width == 0)
     return;
@@ -222,12 +222,12 @@ void pfonts_draw_glyph(uint32_t codepoint, PColor color, float x,
   if (pfonts_is_batching) {
     /* A newly cached glyph cannot be uploaded inside glBegin/glEnd, so close
      * the quad stream, push the atlas, and reopen it. */
-    if (pfonts_atlas.is_dirty) {
+    if (pfonts_atlas->is_dirty) {
       PFontsGlyphInfo glyph_copy = *glyph;
 
       glEnd();
-      pfonts_atlas_upload(&pfonts_atlas);
-      glBindTexture(GL_TEXTURE_2D, pfonts_atlas.texture_id);
+      pfonts_atlas_upload(pfonts_atlas);
+      glBindTexture(GL_TEXTURE_2D, pfonts_atlas->texture_id);
       glBegin(GL_QUADS);
 
       pfonts_emit_glyph_quad(&glyph_copy, color, x, baseline_y);
@@ -240,7 +240,7 @@ void pfonts_draw_glyph(uint32_t codepoint, PColor color, float x,
 
   PFontsGlyphInfo glyph_copy = *glyph;
 
-  pfonts_atlas_upload(&pfonts_atlas);
+  pfonts_atlas_upload(pfonts_atlas);
 
   pfonts_bind_text_state();
 

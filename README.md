@@ -96,8 +96,21 @@ cell wide, so tiled blocks would otherwise show a seam at every join.
 Drawing is deliberately fixed function (`glBegin`/`glEnd`, `glOrtho`), not
 VAO/VBO.
 
-Only one font is loaded at a time; loading another replaces it and resets the
-atlas.
+A glyph is rasterized at the size it is drawn at, so a second size is a
+second font rather than the same one scaled up:
+
+```c
+PFontsFont* title = pfonts_open_font(path, 34);
+
+PFontsFont* previous = pfonts_use_font(title);
+pfonts_draw_text("Title", white, 10, pfonts_get_ascent());
+pfonts_use_font(previous);
+```
+
+Every drawing and metrics call reads whichever font is in use, so the cell
+size, advances and ascent follow the switch. `pfonts_load_font()` fills a
+built-in default font, so a caller that needs only one size never touches a
+handle.
 
 A fixed 16x16 grid bitmap font path (`pfonts_load_image_data` and
 `pfonts_draw_char`) is still there for callers that supply their own font

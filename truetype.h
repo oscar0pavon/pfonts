@@ -40,7 +40,10 @@ typedef struct PFontsAtlas {
   int is_dirty; /* CPU data changed, texture needs a re-upload */
 } PFontsAtlas;
 
-extern PFontsAtlas pfonts_atlas;
+/* The atlas of the font currently in use. Swapped by pfonts_use_font(), so a
+ * caller drawing at two sizes gets each size's own glyphs with no rescaling.
+ * Never NULL once a font is loaded. */
+extern PFontsAtlas* pfonts_atlas;
 
 /* U+2580..U+259F are defined as exact fractions of the character cell, and a
  * font's outlines never land on the cell boundary exactly: at a 9 pixel cell

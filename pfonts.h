@@ -13,6 +13,9 @@ typedef struct PUV{
     float y;
 }PUV;
 
+/* One font at one pixel height. See pfonts_open_font(). */
+typedef struct PFontsFont PFontsFont;
+
 typedef struct PColor{
   GLfloat r;
   GLfloat g;
@@ -30,6 +33,29 @@ typedef struct PColor{
  *
  * Returns 1 on success, 0 on failure. */
 int pfonts_load_font(const char* font_path, float pixel_height);
+
+/* A glyph is rasterized at the size it is drawn at, so a bigger size is a
+ * separate font rather than the same one scaled up — scaling a rasterized
+ * glyph is what makes enlarged text blurry.
+ *
+ * pfonts_open_font() loads an additional size alongside the one already in
+ * use, with its own atlas. pfonts_use_font() points every subsequent drawing
+ * and metrics call at it and returns the font that was in use, so a caller can
+ * put it back:
+ *
+ *     PFontsFont* previous = pfonts_use_font(title_font);
+ *     pfonts_draw_text("Title", colour, x, y + pfonts_get_ascent());
+ *     pfonts_use_font(previous);
+ *
+ * Like pfonts_load_font() this is CPU only and needs no GL context; the GL
+ * texture for a font's atlas is created the first time it is drawn. */
+PFontsFont* pfonts_open_font(const char* font_path, float pixel_height);
+
+PFontsFont* pfonts_use_font(PFontsFont* font);
+
+PFontsFont* pfonts_get_font();
+
+void pfonts_close_font(PFontsFont* font);
 
 void pfonts_init();
 

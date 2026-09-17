@@ -22,13 +22,13 @@ static int pfonts_cpu_mask_height = 0;
 #define PFONTS_CPU_ATLAS_START_SIZE 512
 
 void pfonts_cpu_init(){
-  if(!pfonts_atlas.data){
-    if(!pfonts_init_atlas(&pfonts_atlas, PFONTS_CPU_ATLAS_START_SIZE,
+  if(!pfonts_atlas->data){
+    if(!pfonts_init_atlas(pfonts_atlas, PFONTS_CPU_ATLAS_START_SIZE,
                           PFONTS_CPU_ATLAS_START_SIZE))
       return;
   }
 
-  pfonts_atlas_preload_range(&pfonts_atlas, 32, 126);
+  pfonts_atlas_preload_range(pfonts_atlas, 32, 126);
 }
 
 void pfonts_cpu_shutdown(){
@@ -37,7 +37,7 @@ void pfonts_cpu_shutdown(){
     pfonts_cpu_mask_image = NULL;
   }
 
-  pfonts_free_atlas(&pfonts_atlas);
+  pfonts_free_atlas(pfonts_atlas);
 }
 
 void pfonts_cpu_set_target(uint32_t* pixels, int width, int height, int stride){
@@ -58,21 +58,21 @@ void pfonts_cpu_end_text(){}
  * step to clear that flag. */
 static void pfonts_cpu_sync_mask(){
   if(pfonts_cpu_mask_image
-      && pfonts_cpu_mask_data == pfonts_atlas.data
-      && pfonts_cpu_mask_width == pfonts_atlas.width
-      && pfonts_cpu_mask_height == pfonts_atlas.height)
+      && pfonts_cpu_mask_data == pfonts_atlas->data
+      && pfonts_cpu_mask_width == pfonts_atlas->width
+      && pfonts_cpu_mask_height == pfonts_atlas->height)
     return;
 
   if(pfonts_cpu_mask_image)
     pixman_image_unref(pfonts_cpu_mask_image);
 
   pfonts_cpu_mask_image = pixman_image_create_bits(PIXMAN_a8,
-      pfonts_atlas.width, pfonts_atlas.height,
-      (uint32_t*)pfonts_atlas.data, pfonts_atlas.width);
+      pfonts_atlas->width, pfonts_atlas->height,
+      (uint32_t*)pfonts_atlas->data, pfonts_atlas->width);
 
-  pfonts_cpu_mask_data = pfonts_atlas.data;
-  pfonts_cpu_mask_width = pfonts_atlas.width;
-  pfonts_cpu_mask_height = pfonts_atlas.height;
+  pfonts_cpu_mask_data = pfonts_atlas->data;
+  pfonts_cpu_mask_width = pfonts_atlas->width;
+  pfonts_cpu_mask_height = pfonts_atlas->height;
 }
 
 static pixman_image_t* pfonts_cpu_target_image(){
@@ -199,13 +199,13 @@ void pfonts_cpu_draw_glyph(uint32_t codepoint, PColor color, float x,
     return;
   }
 
-  PFontsGlyphInfo* glyph = pfonts_atlas_get_glyph(&pfonts_atlas, codepoint);
+  PFontsGlyphInfo* glyph = pfonts_atlas_get_glyph(pfonts_atlas, codepoint);
 
   if(!glyph || glyph->bitmap_width == 0)
     return;
 
-  int atlas_x = (int)roundf(glyph->u0 * (float)pfonts_atlas.width);
-  int atlas_y = (int)roundf(glyph->v0 * (float)pfonts_atlas.height);
+  int atlas_x = (int)roundf(glyph->u0 * (float)pfonts_atlas->width);
+  int atlas_y = (int)roundf(glyph->v0 * (float)pfonts_atlas->height);
 
   int dst_x = (int)floorf(x + glyph->x_offset + 0.5f);
   int dst_y = (int)floorf(baseline_y + glyph->y_offset + 0.5f);

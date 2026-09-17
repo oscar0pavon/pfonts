@@ -16,22 +16,33 @@
 /* Drawn when the font has no glyph for a codepoint. */
 #define PFONTS_REPLACEMENT_CODEPOINT 0xFFFD
 
-stbtt_fontinfo pfonts_loaded_font;
+/* A font at one pixel height: the outlines, the metrics derived from them and
+ * the atlas they rasterize into. Sizes are separate fonts because a glyph is
+ * rasterized at the size it is drawn at, and scaling a rasterized glyph is
+ * what makes enlarged text blurry. */
+struct PFontsFont {
+  stbtt_fontinfo info;
+  unsigned char* buffer; /* stb points into this, it must outlive info */
+  int is_loaded;
 
-/* stb_truetype keeps pointers into this buffer, so it has to outlive the font. */
-static unsigned char* pfonts_font_buffer = NULL;
+  float scale;
 
-static int pfonts_font_is_loaded = 0;
+  float ascent;
+  float descent;
+  float line_gap;
+  float cell_width;
+  float cell_height;
 
-static float pfonts_font_scale = 1.f;
+  PFontsAtlas atlas;
+};
 
-static float pfonts_ascent = 0.f;
-static float pfonts_descent = 0.f;
-static float pfonts_line_gap = 0.f;
-static float pfonts_cell_width = 0.f;
-static float pfonts_cell_height = 0.f;
+/* The font pfonts_load_font() fills, so the common single size case needs no
+ * handle and no cleanup. */
+static PFontsFont pfonts_default_font;
 
-PFontsAtlas pfonts_atlas;
+static PFontsFont* pfonts_current_font = &pfonts_default_font;
+
+PFontsAtlas* pfonts_atlas = &pfonts_default_font.atlas;
 
 #define E8 0.125f
 
@@ -191,13 +202,13 @@ static void pfonts_atlas_reserve_white(PFontsAtlas* atlas) {
 static int pfonts_atlas_add_glyph(PFontsAtlas* atlas, uint32_t codepoint,
                                   int glyph_index, PFontsGlyphInfo* out) {
   int advance, left_side_bearing;
-  stbtt_GetGlyphHMetrics(&pfonts_loaded_font, glyph_index, &advance,
+  stbtt_GetGlyphHMetrics(&pfonts_current_font->info, glyph_index, &advance,
                          &left_side_bearing);
 
   memset(out, 0, sizeof(*out));
   out->codepoint = codepoint;
   out->is_used = 1;
-  out->advance_x = advance * pfonts_font_scale;
+  out->advance_x = advance * pfonts_current_font->scale;
 
   int width, height, x_offset, y_offset;
   int atlas_x, atlas_y;
@@ -209,8 +220,8 @@ static int pfonts_atlas_add_glyph(PFontsAtlas* atlas, uint32_t codepoint,
    * which both blurs the glyph and fattens it. */
   int box_x0, box_y0, box_x1, box_y1;
 
-  stbtt_GetGlyphBitmapBox(&pfonts_loaded_font, glyph_index, pfonts_font_scale,
-                          pfonts_font_scale, &box_x0, &box_y0, &box_x1,
+  stbtt_GetGlyphBitmapBox(&pfonts_current_font->info, glyph_index, pfonts_current_font->scale,
+                          pfonts_current_font->scale, &box_x0, &box_y0, &box_x1,
                           &box_y1);
 
   width = box_x1 - box_x0;
@@ -225,10 +236,10 @@ static int pfonts_atlas_add_glyph(PFontsAtlas* atlas, uint32_t codepoint,
     return 0;
 
   /* Rendered straight into the atlas, which is why the stride is passed. */
-  stbtt_MakeGlyphBitmap(&pfonts_loaded_font,
+  stbtt_MakeGlyphBitmap(&pfonts_current_font->info,
                         &atlas->data[atlas_y * atlas->width + atlas_x], width,
-                        height, atlas->width, pfonts_font_scale,
-                        pfonts_font_scale, glyph_index);
+                        height, atlas->width, pfonts_current_font->scale,
+                        pfonts_current_font->scale, glyph_index);
 
   x_offset = box_x0;
   y_offset = box_y0;
@@ -310,7 +321,7 @@ static int pfonts_atlas_grow_bitmap(PFontsAtlas* atlas) {
   for (int i = 0; i < codepoints_count; i++) {
     uint32_t codepoint = codepoints[i];
 
-    int glyph_index = stbtt_FindGlyphIndex(&pfonts_loaded_font, (int)codepoint);
+    int glyph_index = stbtt_FindGlyphIndex(&pfonts_current_font->info, (int)codepoint);
 
     PFontsGlyphInfo glyph;
 
@@ -332,7 +343,7 @@ static int pfonts_atlas_grow_bitmap(PFontsAtlas* atlas) {
 
 PFontsGlyphInfo* pfonts_atlas_get_glyph(PFontsAtlas* atlas,
                                         uint32_t codepoint) {
-  if (!pfonts_font_is_loaded || !atlas->glyphs)
+  if (!pfonts_current_font->is_loaded || !atlas->glyphs)
     return NULL;
 
   PFontsGlyphInfo* slot = pfonts_atlas_find_slot(atlas, codepoint);
@@ -340,12 +351,12 @@ PFontsGlyphInfo* pfonts_atlas_get_glyph(PFontsAtlas* atlas,
   if (slot && slot->is_used)
     return slot;
 
-  int glyph_index = stbtt_FindGlyphIndex(&pfonts_loaded_font, (int)codepoint);
+  int glyph_index = stbtt_FindGlyphIndex(&pfonts_current_font->info, (int)codepoint);
 
   /* Glyph index 0 is .notdef. Prefer the replacement character when the font
    * has one, so unsupported codepoints are visible rather than blank. */
   if (glyph_index == 0 && codepoint != PFONTS_REPLACEMENT_CODEPOINT) {
-    int replacement = stbtt_FindGlyphIndex(&pfonts_loaded_font,
+    int replacement = stbtt_FindGlyphIndex(&pfonts_current_font->info,
                                            PFONTS_REPLACEMENT_CODEPOINT);
     if (replacement != 0)
       return pfonts_atlas_get_glyph(atlas, PFONTS_REPLACEMENT_CODEPOINT);
@@ -443,7 +454,10 @@ void pfonts_free_atlas(PFontsAtlas* atlas) {
   memset(atlas, 0, sizeof(*atlas));
 }
 
-int pfonts_load_font(const char* font_path, float pixel_height) {
+/* Fills `font` from the file. Leaves it untouched and returns 0 on failure,
+ * so a bad path never destroys a font that was working. */
+static int pfonts_read_font(PFontsFont* font, const char* font_path,
+                            float pixel_height) {
   FILE* file = fopen(font_path, "rb");
 
   if (!file) {
@@ -478,79 +492,149 @@ int pfonts_load_font(const char* font_path, float pixel_height) {
 
   fclose(file);
 
-  if (!stbtt_InitFont(&pfonts_loaded_font, buffer, 0)) {
+  stbtt_fontinfo info;
+
+  if (!stbtt_InitFont(&info, buffer, 0)) {
     printf("pfonts: failed to init font: %s\n", font_path);
     free(buffer);
     return 0;
   }
 
-  /* Only replace the previous font once the new one is known to be good. */
-  free(pfonts_font_buffer);
-  pfonts_font_buffer = buffer;
+  /* Only replace what was there once the new font is known to be good. */
+  free(font->buffer);
+  font->buffer = buffer;
+  font->info = info;
+  font->is_loaded = 1;
 
-  pfonts_font_is_loaded = 1;
-  pfonts_font_scale =
-      stbtt_ScaleForPixelHeight(&pfonts_loaded_font, pixel_height);
+  font->scale = stbtt_ScaleForPixelHeight(&font->info, pixel_height);
 
   int ascent, descent, line_gap;
-  stbtt_GetFontVMetrics(&pfonts_loaded_font, &ascent, &descent, &line_gap);
+  stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
 
-  pfonts_ascent = pfonts_ceil_pixels(ascent * pfonts_font_scale);
-  pfonts_descent = -pfonts_ceil_pixels(-descent * pfonts_font_scale); /* negative */
-  pfonts_line_gap = line_gap * pfonts_font_scale;
+  font->ascent = pfonts_ceil_pixels(ascent * font->scale);
+  font->descent = -pfonts_ceil_pixels(-descent * font->scale); /* negative */
+  font->line_gap = line_gap * font->scale;
 
-  pfonts_cell_height =
-      pfonts_ascent - pfonts_descent + pfonts_ceil_pixels(pfonts_line_gap);
+  font->cell_height =
+      font->ascent - font->descent + pfonts_ceil_pixels(font->line_gap);
 
   /* Monospace cell width, taken from a glyph that is always present. */
   int advance, left_side_bearing;
-  stbtt_GetCodepointHMetrics(&pfonts_loaded_font, 'M', &advance,
-                             &left_side_bearing);
+  stbtt_GetCodepointHMetrics(&font->info, 'M', &advance, &left_side_bearing);
 
-  pfonts_cell_width = pfonts_ceil_pixels(advance * pfonts_font_scale);
+  font->cell_width = pfonts_ceil_pixels(advance * font->scale);
 
-  if (pfonts_cell_width < 1.f)
-    pfonts_cell_width = 1.f;
-
-  /* A font swap invalidates every cached glyph. */
-  if (pfonts_atlas.data) {
-    memset(pfonts_atlas.glyphs, 0,
-           sizeof(PFontsGlyphInfo) * (size_t)pfonts_atlas.glyphs_capacity);
-    memset(pfonts_atlas.data, 0,
-           (size_t)pfonts_atlas.width * (size_t)pfonts_atlas.height);
-    pfonts_atlas.glyphs_count = 0;
-    pfonts_atlas.pen_x = 0;
-    pfonts_atlas.pen_y = 0;
-    pfonts_atlas.row_height = 0;
-    pfonts_atlas.is_dirty = 1;
-
-    pfonts_atlas_reserve_white(&pfonts_atlas);
-
-    pfonts_atlas_preload_range(&pfonts_atlas, 32, 126);
-  }
+  if (font->cell_width < 1.f)
+    font->cell_width = 1.f;
 
   return 1;
 }
 
-float pfonts_get_cell_width() { return pfonts_cell_width; }
+/* Discards every cached glyph, which a change of font or size invalidates,
+ * and fills the atlas again from the font now in use. */
+static void pfonts_reset_atlas(PFontsAtlas* atlas) {
+  if (!atlas->data) {
+    if (!pfonts_init_atlas(atlas, PFONTS_ATLAS_START_SIZE,
+                           PFONTS_ATLAS_START_SIZE))
+      return;
+  } else {
+    memset(atlas->glyphs, 0,
+           sizeof(PFontsGlyphInfo) * (size_t)atlas->glyphs_capacity);
+    memset(atlas->data, 0, (size_t)atlas->width * (size_t)atlas->height);
+    atlas->glyphs_count = 0;
+    atlas->pen_x = 0;
+    atlas->pen_y = 0;
+    atlas->row_height = 0;
+    atlas->is_dirty = 1;
+  }
 
-float pfonts_get_cell_height() { return pfonts_cell_height; }
+  pfonts_atlas_reserve_white(atlas);
+  pfonts_atlas_preload_range(atlas, 32, 126);
+}
 
-float pfonts_get_ascent() { return pfonts_ascent; }
+int pfonts_load_font(const char* font_path, float pixel_height) {
+  PFontsFont* previous = pfonts_use_font(&pfonts_default_font);
 
-float pfonts_get_descent() { return pfonts_descent; }
+  if (!pfonts_read_font(&pfonts_default_font, font_path, pixel_height)) {
+    pfonts_use_font(previous);
+    return 0;
+  }
 
-float pfonts_get_line_gap() { return pfonts_line_gap; }
+  pfonts_reset_atlas(&pfonts_default_font.atlas);
+
+  return 1;
+}
+
+PFontsFont* pfonts_open_font(const char* font_path, float pixel_height) {
+  PFontsFont* font = (PFontsFont*)calloc(1, sizeof(PFontsFont));
+
+  if (!font) {
+    printf("pfonts: can't allocate font\n");
+    return NULL;
+  }
+
+  /* Rasterizing reads the font in use, so the new one has to be current while
+   * its atlas is filled. */
+  PFontsFont* previous = pfonts_use_font(font);
+
+  if (!pfonts_read_font(font, font_path, pixel_height)) {
+    pfonts_use_font(previous);
+    free(font);
+    return NULL;
+  }
+
+  pfonts_reset_atlas(&font->atlas);
+
+  pfonts_use_font(previous);
+
+  return font;
+}
+
+PFontsFont* pfonts_use_font(PFontsFont* font) {
+  PFontsFont* previous = pfonts_current_font;
+
+  if (!font)
+    font = &pfonts_default_font;
+
+  pfonts_current_font = font;
+  pfonts_atlas = &font->atlas;
+
+  return previous;
+}
+
+PFontsFont* pfonts_get_font() { return pfonts_current_font; }
+
+void pfonts_close_font(PFontsFont* font) {
+  if (!font || font == &pfonts_default_font)
+    return;
+
+  if (pfonts_current_font == font)
+    pfonts_use_font(&pfonts_default_font);
+
+  pfonts_free_atlas(&font->atlas);
+  free(font->buffer);
+  free(font);
+}
+
+float pfonts_get_cell_width() { return pfonts_current_font->cell_width; }
+
+float pfonts_get_cell_height() { return pfonts_current_font->cell_height; }
+
+float pfonts_get_ascent() { return pfonts_current_font->ascent; }
+
+float pfonts_get_descent() { return pfonts_current_font->descent; }
+
+float pfonts_get_line_gap() { return pfonts_current_font->line_gap; }
 
 float pfonts_get_glyph_advance(uint32_t codepoint) {
-  if (!pfonts_font_is_loaded)
+  if (!pfonts_current_font->is_loaded)
     return 0.f;
 
   int advance, left_side_bearing;
-  stbtt_GetCodepointHMetrics(&pfonts_loaded_font, (int)codepoint, &advance,
+  stbtt_GetCodepointHMetrics(&pfonts_current_font->info, (int)codepoint, &advance,
                              &left_side_bearing);
 
-  return advance * pfonts_font_scale;
+  return advance * pfonts_current_font->scale;
 }
 
 int pfonts_get_glyph_cell_width(uint32_t codepoint) {
@@ -559,7 +643,7 @@ int pfonts_get_glyph_cell_width(uint32_t codepoint) {
   if (advance <= 0.f)
     return 0;
 
-  int cells = (int)((advance / pfonts_cell_width) + 0.5f);
+  int cells = (int)((advance / pfonts_current_font->cell_width) + 0.5f);
 
   if (cells < 1)
     cells = 1;
@@ -572,22 +656,18 @@ int pfonts_get_glyph_cell_width(uint32_t codepoint) {
 void pfonts_init() {
   pfonts_create_shaders();
 
-  if (!pfonts_atlas.data) {
-    if (!pfonts_init_atlas(&pfonts_atlas, PFONTS_ATLAS_START_SIZE,
-                           PFONTS_ATLAS_START_SIZE))
-      return;
-  }
+  if (!pfonts_atlas->data)
+    pfonts_reset_atlas(pfonts_atlas);
 
-  pfonts_atlas_preload_range(&pfonts_atlas, 32, 126);
-
-  pfonts_atlas_upload(&pfonts_atlas);
+  pfonts_atlas_upload(pfonts_atlas);
 }
 
 void pfonts_shutdown() {
-  pfonts_free_atlas(&pfonts_atlas);
+  pfonts_use_font(&pfonts_default_font);
 
-  free(pfonts_font_buffer);
-  pfonts_font_buffer = NULL;
+  pfonts_free_atlas(&pfonts_default_font.atlas);
 
-  pfonts_font_is_loaded = 0;
+  free(pfonts_default_font.buffer);
+  pfonts_default_font.buffer = NULL;
+  pfonts_default_font.is_loaded = 0;
 }

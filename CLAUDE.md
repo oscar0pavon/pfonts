@@ -35,6 +35,26 @@ Build notes worth knowing before editing the Makefile or adding files:
 
 ## Architecture
 
+### One font per size
+
+`PFontsFont` bundles one TTF at one pixel height: the outlines, the metrics derived from
+them, and the atlas they rasterize into. A glyph is rasterized at the size it is drawn
+at, so **a bigger size is a different font, not the same one scaled** — scaling a
+rasterized glyph is exactly what makes enlarged text blurry.
+
+`pfonts_load_font()` fills a built-in default font, so a caller that only ever needs one
+size needs no handle and no cleanup. `pfonts_open_font()` adds another size alongside it,
+and `pfonts_use_font()` swaps which one every drawing and metrics call reads, returning
+the previous one to put back. The struct is private to truetype.c; `pfonts_atlas` is a
+**pointer** to the atlas of the font in use, re-pointed by `pfonts_use_font()`.
+
+Rasterizing reads the font in use, so anything that fills an atlas has to make that font
+current first — `pfonts_open_font()` does this internally and restores the caller's font
+before returning.
+
+prufus is the reason this exists: it drew section headings by rendering at body size into
+a scratch buffer and having pixman bilinear-upscale it 1.7x, which is the blurry path.
+
 Two-phase initialization, and the split is load-bearing:
 
 - **`pfonts_load_font(path, pixel_height)`** — CPU only, no GL context required. Reads
@@ -141,10 +161,10 @@ TTF path.
 - Every public symbol is prefixed `pfonts_` (the one exception is `pfont_texture_id`).
 - Types are `PFonts*`-prefixed structs typedef'd to their own name (`PFontsAtlas`,
   `PColor`), except `PColor`/`PUV`.
-- State is file-scope globals (`pfonts_loaded_font`, `pfonts_atlas`, `pfonts_shader`),
-  exposed to other translation units via `extern` in the headers. There is no context
-  object, so there is one font at a time; `pfonts_load_font` on an already-loaded font
-  swaps it and resets the atlas.
+- State is file-scope globals (`pfonts_atlas`, `pfonts_shader`), exposed to other
+  translation units via `extern` in the headers. There is no context parameter: calls act
+  on the font currently in use, and `pfonts_load_font` on an already-loaded font swaps it
+  and resets the atlas.
 - The font buffer must outlive the font — stb keeps pointers into it. `pfonts_shutdown()`
   is what frees it.
 
