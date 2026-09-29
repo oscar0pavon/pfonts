@@ -121,6 +121,77 @@ opaque patch reserved in the atlas (`white_u`/`white_v`), so they share the glyp
 and shader instead of breaking the quad stream. The shades are flat 25/50/75% alpha,
 which reads better than the font's dither at terminal sizes.
 
+### The Vulkan backend (vulkan.c/h)
+
+A third backend alongside opengl.c and pfonts_cpu.c, for a host that owns a
+Vulkan device instead of a GL context or a raw pixel buffer - pengine
+(`/root/pengine`, consumed by `/root/pwow`) is the first consumer, wired up
+through `pengine/src/engine/text.c`.
+
+The host hands in a `PFontsVulkanContext` (device, physical device, an
+existing render pass, a command pool, a queue, how many frames are in
+flight, and the render pass's sample count) rather than pfonts creating any
+of its own Vulkan objects - same spirit as `pfonts_cpu_set_target()`, just a
+bigger struct because Vulkan has more state to borrow.
+
+Two things don't translate directly from the GL backend and are worth
+knowing before touching this file:
+
+- **The atlas upload cannot happen inside `pfonts_vulkan_draw_glyph()`.**
+  `glTexSubImage2D` can run at any time on the GL backend, including mid
+  `glBegin`/`glEnd`; Vulkan does not allow a transfer command
+  (`vkCmdCopyBufferToImage`) inside an active render pass instance.
+  `pfonts_vulkan_sync_atlas()` is a separate call the host makes once a
+  frame, *outside* any render pass, that uploads the atlas if it is dirty
+  (recreating the image first if it grew) - a codepoint rasterized for the
+  first time inside a render pass draws blank until the next one.
+  `pfonts_load_font()`'s ASCII preload means this rarely bites in practice.
+- **The pipeline's sample count has to match the host's render pass**, or
+  `vkCreateGraphicsPipelines` is asking for an incompatible pipeline - this
+  is not a quality knob the way MSAA usually is. Found by wiring this up to
+  pengine, whose main render pass is 4x MSAA (`pe_vk_msaa_samples`); the
+  first version hardcoded `VK_SAMPLE_COUNT_1_BIT` and would have needed a
+  validation layer to catch it. `PFontsVulkanContext.sample_count` exists
+  because of this.
+
+Everything else follows the immediate-batching shape the other two backends
+use: `pfonts_vulkan_begin_text(cmd, frame_index)` /
+`pfonts_vulkan_end_text()` wrap a batch, glyphs and rects append into
+`frame_index`'s persistently-mapped vertex buffer (one buffer **per frame in
+flight**, not one shared buffer - the same reason the host almost certainly
+already has per-frame uniform buffers: a shared buffer that frame N+1
+overwrites while frame N's command buffer is still executing on the GPU is
+a data race), and the actual `vkCmdDraw` happens once, in `end_text()`. The
+buffer is a fixed size (`PFONTS_VULKAN_MAX_VERTICES`, override at build
+time) rather than growable, because growing it would mean freeing the old
+one while a still-in-flight frame might be reading it - simpler to size it
+generously and warn once if a batch overflows it.
+
+The two shaders (`vulkan_vert.vert`/`vulkan_frag.frag`) are precompiled with
+`glslc` and embedded as byte arrays (`vulkan_vert_spv.h`/`vulkan_frag_spv.h`,
+regenerate with `glslc file.vert -o file.spv && xxd -i file.spv`, then add
+`static const` to the two generated declarations) rather than loaded from a
+file at runtime, so a consumer links one archive and needs no shader
+compiler or installed asset path. This does mean `PFONTS_TEXT_GAMMA` is not
+overridable at the consumer's build time the way it is on the GL backend -
+edit the constant in vulkan_frag.frag and regenerate the header instead.
+
+A consumer links `-lpfonts -lvulkan`, and **also needs `-lGL`** even though
+this backend never creates a GL context or calls a GL function: truetype.c
+(font loading, the glyph atlas - the part every backend shares) is one
+translation unit with `pfonts_init()`/`pfonts_atlas_upload()`, which call
+real GL entry points for the *other* backend. Pulling in anything from
+truetype.o pulls in the whole object file, undefined GL references and all;
+`-lGL` only has to resolve those symbols, never call them. pengine's
+`include.make` documents this same thing on its own `-lGL` line.
+
+Verified end to end twice: a headless offscreen render (an instance with no
+surface, a target image instead of a swapchain, read back and diffed for
+lit pixels) against AMD RADV directly, and for real inside pwow (`main.c`'s
+`pwow_draw_scene`, a one-line HUD showing the map name and player position)
+with a screenshot showing genuine antialiased text composited over the 3D
+terrain.
+
 ### Rendering model
 
 Deliberately fixed-function / immediate mode (`glBegin`/`glEnd`, `glOrtho`,
