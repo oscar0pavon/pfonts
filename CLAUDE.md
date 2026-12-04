@@ -134,6 +134,9 @@ flight, and the render pass's sample count) rather than pfonts creating any
 of its own Vulkan objects - same spirit as `pfonts_cpu_set_target()`, just a
 bigger struct because Vulkan has more state to borrow.
 
+Each synced font has its own atlas image and descriptor set. A batch may mix
+fonts: a change of font draws what came before it.
+
 Two things don't translate directly from the GL backend and are worth
 knowing before touching this file:
 

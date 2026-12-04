@@ -64,7 +64,11 @@ void pfonts_vulkan_shutdown();
  * grown or does not exist yet. This records a transfer on the context's
  * queue and waits for it to finish, so call it OUTSIDE any render pass -
  * typically once at the start of a frame, before the render pass that will
- * draw text begins. A no-op when the atlas has not changed. */
+ * draw text begins. A no-op when the atlas has not changed.
+ *
+ * It syncs the font in use. A program of several sizes calls it with each of
+ * them in use, and may then switch fonts inside a batch. Up to
+ * PFONTS_VULKAN_MAX_FONTS have an image, until pfonts_vulkan_shutdown(). */
 void pfonts_vulkan_sync_atlas();
 
 /* Pixel-space size of the render target, used to turn a pixel position into

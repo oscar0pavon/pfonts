@@ -15,11 +15,26 @@
 #define PFONTS_VULKAN_MAX_VERTICES 65536
 #endif
 
+#ifndef PFONTS_VULKAN_MAX_FONTS
+#define PFONTS_VULKAN_MAX_FONTS 4
+#endif
+
 typedef struct PFontsVulkanVertex {
   float x, y;
   float u, v;
   float r, g, b, a;
 } PFontsVulkanVertex;
+
+/* The image of one font's atlas, and the set that samples it. */
+typedef struct PFontsVulkanAtlas {
+  const PFontsAtlas* owner;
+  VkImage image;
+  VkDeviceMemory memory;
+  VkImageView view;
+  int width;
+  int height;
+  VkDescriptorSet set;
+} PFontsVulkanAtlas;
 
 typedef struct PFontsVulkanFrame {
   VkBuffer buffer;
@@ -35,20 +50,19 @@ static VkPipelineLayout pfonts_vk_pipeline_layout;
 static VkPipeline pfonts_vk_pipeline;
 static VkSampler pfonts_vk_sampler;
 static VkDescriptorPool pfonts_vk_descriptor_pool;
-static VkDescriptorSet pfonts_vk_descriptor_set;
 
-/* Recreated whenever pfonts_atlas grows; see pfonts_vulkan_sync_atlas(). */
-static VkImage pfonts_vk_atlas_image;
-static VkDeviceMemory pfonts_vk_atlas_memory;
-static VkImageView pfonts_vk_atlas_view;
-static int pfonts_vk_atlas_width;
-static int pfonts_vk_atlas_height;
+/* One for each font that has been synced. An image is recreated whenever its
+ * atlas grows; see pfonts_vulkan_sync_atlas(). */
+static PFontsVulkanAtlas pfonts_vk_atlases[PFONTS_VULKAN_MAX_FONTS];
 
 static PFontsVulkanFrame* pfonts_vk_frames; /* pfonts_vk_context.frame_count of them */
 
 static VkCommandBuffer pfonts_vk_current_cmd;
 static uint32_t pfonts_vk_current_frame;
 static uint32_t pfonts_vk_vertex_count;
+/* The vertices from here on are not drawn yet and sample this atlas. */
+static uint32_t pfonts_vk_run_start;
+static const PFontsAtlas* pfonts_vk_run_atlas;
 static int pfonts_vk_is_batching;
 static int pfonts_vk_overflow_warned;
 
@@ -151,25 +165,26 @@ static void pfonts_vk_end_one_shot(VkCommandBuffer cmd) {
                        1, &cmd);
 }
 
-static void pfonts_vk_destroy_atlas_image() {
-  if (pfonts_vk_atlas_view) {
-    vkDestroyImageView(pfonts_vk_context.device, pfonts_vk_atlas_view, NULL);
-    pfonts_vk_atlas_view = VK_NULL_HANDLE;
+static void pfonts_vk_destroy_atlas_image(PFontsVulkanAtlas* atlas) {
+  if (atlas->view) {
+    vkDestroyImageView(pfonts_vk_context.device, atlas->view, NULL);
+    atlas->view = VK_NULL_HANDLE;
   }
 
-  if (pfonts_vk_atlas_image) {
-    vkDestroyImage(pfonts_vk_context.device, pfonts_vk_atlas_image, NULL);
-    pfonts_vk_atlas_image = VK_NULL_HANDLE;
+  if (atlas->image) {
+    vkDestroyImage(pfonts_vk_context.device, atlas->image, NULL);
+    atlas->image = VK_NULL_HANDLE;
   }
 
-  if (pfonts_vk_atlas_memory) {
-    vkFreeMemory(pfonts_vk_context.device, pfonts_vk_atlas_memory, NULL);
-    pfonts_vk_atlas_memory = VK_NULL_HANDLE;
+  if (atlas->memory) {
+    vkFreeMemory(pfonts_vk_context.device, atlas->memory, NULL);
+    atlas->memory = VK_NULL_HANDLE;
   }
 }
 
-static int pfonts_vk_create_atlas_image(int width, int height) {
-  pfonts_vk_destroy_atlas_image();
+static int pfonts_vk_create_atlas_image(PFontsVulkanAtlas* atlas, int width,
+                                        int height) {
+  pfonts_vk_destroy_atlas_image(atlas);
 
   VkImageCreateInfo image_info = {0};
   image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -187,13 +202,13 @@ static int pfonts_vk_create_atlas_image(int width, int height) {
   image_info.samples = VK_SAMPLE_COUNT_1_BIT;
 
   if (vkCreateImage(pfonts_vk_context.device, &image_info, NULL,
-                    &pfonts_vk_atlas_image) != VK_SUCCESS) {
+                    &atlas->image) != VK_SUCCESS) {
     printf("pfonts_vulkan: can't create atlas image\n");
     return 0;
   }
 
   VkMemoryRequirements requirements;
-  vkGetImageMemoryRequirements(pfonts_vk_context.device, pfonts_vk_atlas_image,
+  vkGetImageMemoryRequirements(pfonts_vk_context.device, atlas->image,
                                &requirements);
 
   VkMemoryAllocateInfo alloc_info = {0};
@@ -203,19 +218,19 @@ static int pfonts_vk_create_atlas_image(int width, int height) {
       requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
   if (vkAllocateMemory(pfonts_vk_context.device, &alloc_info, NULL,
-                       &pfonts_vk_atlas_memory) != VK_SUCCESS) {
+                       &atlas->memory) != VK_SUCCESS) {
     printf("pfonts_vulkan: can't allocate atlas image memory\n");
-    vkDestroyImage(pfonts_vk_context.device, pfonts_vk_atlas_image, NULL);
-    pfonts_vk_atlas_image = VK_NULL_HANDLE;
+    vkDestroyImage(pfonts_vk_context.device, atlas->image, NULL);
+    atlas->image = VK_NULL_HANDLE;
     return 0;
   }
 
-  vkBindImageMemory(pfonts_vk_context.device, pfonts_vk_atlas_image,
-                    pfonts_vk_atlas_memory, 0);
+  vkBindImageMemory(pfonts_vk_context.device, atlas->image,
+                    atlas->memory, 0);
 
   VkImageViewCreateInfo view_info = {0};
   view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  view_info.image = pfonts_vk_atlas_image;
+  view_info.image = atlas->image;
   view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
   view_info.format = VK_FORMAT_R8_UNORM;
   view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -223,18 +238,18 @@ static int pfonts_vk_create_atlas_image(int width, int height) {
   view_info.subresourceRange.layerCount = 1;
 
   if (vkCreateImageView(pfonts_vk_context.device, &view_info, NULL,
-                        &pfonts_vk_atlas_view) != VK_SUCCESS) {
+                        &atlas->view) != VK_SUCCESS) {
     printf("pfonts_vulkan: can't create atlas image view\n");
     return 0;
   }
 
-  pfonts_vk_atlas_width = width;
-  pfonts_vk_atlas_height = height;
+  atlas->width = width;
+  atlas->height = height;
 
   return 1;
 }
 
-static void pfonts_vk_transition_atlas(VkCommandBuffer cmd,
+static void pfonts_vk_transition_atlas(VkCommandBuffer cmd, VkImage image,
                                        VkImageLayout old_layout,
                                        VkImageLayout new_layout,
                                        VkAccessFlags src_access,
@@ -247,7 +262,7 @@ static void pfonts_vk_transition_atlas(VkCommandBuffer cmd,
   barrier.newLayout = new_layout;
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  barrier.image = pfonts_vk_atlas_image;
+  barrier.image = image;
   barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   barrier.subresourceRange.levelCount = 1;
   barrier.subresourceRange.layerCount = 1;
@@ -258,15 +273,15 @@ static void pfonts_vk_transition_atlas(VkCommandBuffer cmd,
                        &barrier);
 }
 
-static void pfonts_vk_update_descriptor_set() {
+static void pfonts_vk_update_descriptor_set(const PFontsVulkanAtlas* atlas) {
   VkDescriptorImageInfo image_info = {0};
   image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  image_info.imageView = pfonts_vk_atlas_view;
+  image_info.imageView = atlas->view;
   image_info.sampler = pfonts_vk_sampler;
 
   VkWriteDescriptorSet write = {0};
   write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  write.dstSet = pfonts_vk_descriptor_set;
+  write.dstSet = atlas->set;
   write.dstBinding = 0;
   write.descriptorCount = 1;
   write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -275,13 +290,34 @@ static void pfonts_vk_update_descriptor_set() {
   vkUpdateDescriptorSets(pfonts_vk_context.device, 1, &write, 0, NULL);
 }
 
+/* The slot of an atlas, or with a NULL one a free slot. */
+static PFontsVulkanAtlas* pfonts_vk_find_atlas(const PFontsAtlas* owner) {
+  for (int i = 0; i < PFONTS_VULKAN_MAX_FONTS; i++)
+    if (pfonts_vk_atlases[i].owner == owner)
+      return &pfonts_vk_atlases[i];
+
+  return NULL;
+}
+
 void pfonts_vulkan_sync_atlas() {
   if (!pfonts_vk_ready || !pfonts_atlas->data)
     return;
 
-  int need_new_image = !pfonts_vk_atlas_image ||
-                       pfonts_vk_atlas_width != pfonts_atlas->width ||
-                       pfonts_vk_atlas_height != pfonts_atlas->height;
+  PFontsVulkanAtlas* atlas = pfonts_vk_find_atlas(pfonts_atlas);
+
+  if (!atlas)
+    atlas = pfonts_vk_find_atlas(NULL);
+
+  if (!atlas) {
+    printf("pfonts_vulkan: more than %d fonts\n", PFONTS_VULKAN_MAX_FONTS);
+    return;
+  }
+
+  atlas->owner = pfonts_atlas;
+
+  int need_new_image = !atlas->image ||
+                       atlas->width != pfonts_atlas->width ||
+                       atlas->height != pfonts_atlas->height;
 
   if (!need_new_image && !pfonts_atlas->is_dirty)
     return;
@@ -305,7 +341,7 @@ void pfonts_vulkan_sync_atlas() {
   vkUnmapMemory(pfonts_vk_context.device, staging_memory);
 
   if (need_new_image) {
-    if (!pfonts_vk_create_atlas_image(pfonts_atlas->width,
+    if (!pfonts_vk_create_atlas_image(atlas, pfonts_atlas->width,
                                       pfonts_atlas->height)) {
       vkDestroyBuffer(pfonts_vk_context.device, staging_buffer, NULL);
       vkFreeMemory(pfonts_vk_context.device, staging_memory, NULL);
@@ -316,7 +352,7 @@ void pfonts_vulkan_sync_atlas() {
   VkCommandBuffer cmd = pfonts_vk_begin_one_shot();
 
   pfonts_vk_transition_atlas(
-      cmd,
+      cmd, atlas->image,
       need_new_image ? VK_IMAGE_LAYOUT_UNDEFINED
                      : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -333,10 +369,11 @@ void pfonts_vulkan_sync_atlas() {
   region.imageExtent.height = (uint32_t)pfonts_atlas->height;
   region.imageExtent.depth = 1;
 
-  vkCmdCopyBufferToImage(cmd, staging_buffer, pfonts_vk_atlas_image,
+  vkCmdCopyBufferToImage(cmd, staging_buffer, atlas->image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-  pfonts_vk_transition_atlas(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+  pfonts_vk_transition_atlas(cmd, atlas->image,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                             VK_ACCESS_TRANSFER_WRITE_BIT,
                             VK_ACCESS_SHADER_READ_BIT,
@@ -349,7 +386,7 @@ void pfonts_vulkan_sync_atlas() {
   vkFreeMemory(pfonts_vk_context.device, staging_memory, NULL);
 
   if (need_new_image)
-    pfonts_vk_update_descriptor_set();
+    pfonts_vk_update_descriptor_set(atlas);
 
   pfonts_atlas->is_dirty = 0;
 }
@@ -375,13 +412,13 @@ static int pfonts_vk_create_descriptor_set_layout() {
 static int pfonts_vk_create_descriptor_pool_and_set() {
   VkDescriptorPoolSize pool_size = {0};
   pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  pool_size.descriptorCount = 1;
+  pool_size.descriptorCount = PFONTS_VULKAN_MAX_FONTS;
 
   VkDescriptorPoolCreateInfo pool_info = {0};
   pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
   pool_info.poolSizeCount = 1;
   pool_info.pPoolSizes = &pool_size;
-  pool_info.maxSets = 1;
+  pool_info.maxSets = PFONTS_VULKAN_MAX_FONTS;
 
   if (vkCreateDescriptorPool(pfonts_vk_context.device, &pool_info, NULL,
                             &pfonts_vk_descriptor_pool) != VK_SUCCESS)
@@ -393,8 +430,12 @@ static int pfonts_vk_create_descriptor_pool_and_set() {
   alloc_info.descriptorSetCount = 1;
   alloc_info.pSetLayouts = &pfonts_vk_descriptor_set_layout;
 
-  return vkAllocateDescriptorSets(pfonts_vk_context.device, &alloc_info,
-                                  &pfonts_vk_descriptor_set) == VK_SUCCESS;
+  for (int i = 0; i < PFONTS_VULKAN_MAX_FONTS; i++)
+    if (vkAllocateDescriptorSets(pfonts_vk_context.device, &alloc_info,
+                                 &pfonts_vk_atlases[i].set) != VK_SUCCESS)
+      return 0;
+
+  return 1;
 }
 
 static int pfonts_vk_create_sampler() {
@@ -640,7 +681,10 @@ void pfonts_vulkan_shutdown() {
   free(pfonts_vk_frames);
   pfonts_vk_frames = NULL;
 
-  pfonts_vk_destroy_atlas_image();
+  for (int i = 0; i < PFONTS_VULKAN_MAX_FONTS; i++) {
+    pfonts_vk_destroy_atlas_image(&pfonts_vk_atlases[i]);
+    pfonts_vk_atlases[i].owner = NULL;
+  }
 
   vkDestroyPipeline(pfonts_vk_context.device, pfonts_vk_pipeline, NULL);
   vkDestroyPipelineLayout(pfonts_vk_context.device, pfonts_vk_pipeline_layout,
@@ -666,17 +710,21 @@ void pfonts_vulkan_begin_text(VkCommandBuffer cmd, uint32_t frame_index) {
   pfonts_vk_current_cmd = cmd;
   pfonts_vk_current_frame = frame_index;
   pfonts_vk_vertex_count = 0;
+  pfonts_vk_run_start = 0;
+  pfonts_vk_run_atlas = NULL;
   pfonts_vk_overflow_warned = 0;
   pfonts_vk_is_batching = 1;
 }
 
-void pfonts_vulkan_end_text() {
-  if (!pfonts_vk_ready || !pfonts_vk_is_batching)
-    return;
+static void pfonts_vk_draw_run() {
+  uint32_t count = pfonts_vk_vertex_count - pfonts_vk_run_start;
+  const PFontsVulkanAtlas* atlas =
+      count ? pfonts_vk_find_atlas(pfonts_vk_run_atlas) : NULL;
+  uint32_t first = pfonts_vk_run_start;
+  pfonts_vk_run_start = pfonts_vk_vertex_count;
 
-  pfonts_vk_is_batching = 0;
-
-  if (pfonts_vk_vertex_count == 0)
+  /* a font that was never synced has nothing to sample */
+  if (!atlas || !atlas->image)
     return;
 
   VkCommandBuffer cmd = pfonts_vk_current_cmd;
@@ -696,8 +744,8 @@ void pfonts_vulkan_end_text() {
   vkCmdSetScissor(cmd, 0, 1, &scissor);
 
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          pfonts_vk_pipeline_layout, 0, 1,
-                          &pfonts_vk_descriptor_set, 0, NULL);
+                          pfonts_vk_pipeline_layout, 0, 1, &atlas->set, 0,
+                          NULL);
 
   float push_constants[2] = {pfonts_vk_screen_width, pfonts_vk_screen_height};
   vkCmdPushConstants(cmd, pfonts_vk_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
@@ -707,7 +755,15 @@ void pfonts_vulkan_end_text() {
   VkDeviceSize offset = 0;
   vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &offset);
 
-  vkCmdDraw(cmd, pfonts_vk_vertex_count, 1, 0, 0);
+  vkCmdDraw(cmd, count, 1, first, 0);
+}
+
+void pfonts_vulkan_end_text() {
+  if (!pfonts_vk_ready || !pfonts_vk_is_batching)
+    return;
+
+  pfonts_vk_is_batching = 0;
+  pfonts_vk_draw_run();
 }
 
 static void pfonts_vk_push_vertex(float x, float y, float u, float v,
@@ -737,6 +793,12 @@ static void pfonts_vk_push_vertex(float x, float y, float u, float v,
 static void pfonts_vk_push_quad(float x0, float y0, float x1, float y1,
                                 float u0, float v0, float u1, float v1,
                                 PColor color, float alpha) {
+  /* another font has another atlas, which takes a draw of its own */
+  if (pfonts_vk_run_atlas != pfonts_atlas) {
+    pfonts_vk_draw_run();
+    pfonts_vk_run_atlas = pfonts_atlas;
+  }
+
   pfonts_vk_push_vertex(x0, y0, u0, v0, color, alpha);
   pfonts_vk_push_vertex(x1, y0, u1, v0, color, alpha);
   pfonts_vk_push_vertex(x1, y1, u1, v1, color, alpha);
